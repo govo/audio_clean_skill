@@ -142,6 +142,7 @@ class ProcessPlan:
                              for a, b, g in self.dynamic_tone],
             },
             "feedback": self.feedback,
+            "context": self.context,
             "stems": {k: v.as_dict() for k, v in self.stems.items()},
             "rationale": self.rationale,
             "warnings": self.warnings,
@@ -796,8 +797,10 @@ def _decide_expander(d: Diagnosis, feedback) -> Tuple[Optional[bool], str]:
     """
     # 1) 用户诉求优先
     exp_req = getattr(feedback, "expander", None) if feedback is not None else None
-    if exp_req is not None:
-        if exp_req <= 0:
+    # 0.0 表示"没提过"，不是"要求关闭"——否则只要用户说了任何一句话，
+    # 都会被误判成"关闭下扩展器"（真实踩过的坑）。
+    if exp_req is not None and exp_req != 0:
+        if exp_req < 0:
             return False, "用户要求关闭下扩展器 → 不启用，保留原始尾音/氛围"
         p = None
         # 允许 feedback 携带具体参数（预留扩展）
@@ -856,8 +859,9 @@ def _decide_master(d: Diagnosis, feedback, master_opt: Optional[str], context=No
 
     # 2) feedback 诉求
     want_master = getattr(feedback, "master", None) if feedback is not None else None
-    if want_master is not None:
-        if want_master <= 0:
+    # 同上：0.0 是"没提过"，不能当成"要求关闭母带"。
+    if want_master is not None and want_master != 0:
+        if want_master < 0:
             return False, "off", "用户要求不加母带混响 → 保留原始听感"
         strength = "medium" if want_master >= 2 else "light"
         return True, strength, ("用户反馈需要母带感/空间/黏合 → 启用母带 glue 混响"
