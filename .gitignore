@@ -1,0 +1,71 @@
+# ===== 操作系统 =====
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# ===== Python =====
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+build/
+dist/
+*.egg-info/
+.eggs/
+.venv/
+venv/
+env/
+ENV/
+
+# ===== 编辑器 / IDE =====
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+
+# ===== 测试 / 覆盖率 =====
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+.tox/
+.nox/
+
+# ===== 音频素材与处理产物 =====
+# 原始上传的音频/视频素材（体积大，不入库）
+*.wav
+*.mp3
+*.m4a
+*.flac
+*.aac
+*.ogg
+*.wma
+*.mp4
+*.mov
+*.mkv
+
+# 处理后的输出目录（cleaned / verify_* 等运行时产物）
+cleaned/
+verify_*/
+
+# 测试固件（固定音频样本，测试依赖，必须入库）
+# 只反选具体扩展名，不要用 !tests/fixtures/** —— 那会把 .DS_Store 等也放回索引
+!tests/fixtures/**/*.wav
+!tests/fixtures/**/*.mp3
+!tests/fixtures/**/*.m4a
+!tests/fixtures/**/*.mp4
+
+# 报告产物（.html / .json / .md 由处理流程自动生成）
+*_clean.report.html
+*_clean.report.json
+*_clean.report.md
+*_clean.wav
+
+# ===== 日志与临时文件 =====
+*.log
+*.tmp
+*.temp
+/tmp/

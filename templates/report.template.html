@@ -1,0 +1,934 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{TITLE}}</title>
+<style>
+/* ==========================================================================
+   清理报告模板 v1.1
+   规则：本文件是唯一版式来源。改版式只改这里，不要改 report_html.py 里的字符串。
+   占位符是双花括号包裹的全大写名字，由 Python 一次性替换；
+   CSS/JS 里不要出现同名占位符。
+   ========================================================================== */
+*{box-sizing:border-box}
+:root{
+  color-scheme:light;
+  --bg:#f5f6f8; --card:#ffffff; --card2:#fafbfc; --line:#e4e7ec; --fg:#16181d;
+  --mute:#6b7280; --dim:#9aa2ae; --acc:#2f6fed; --acc2:#e9f0ff;
+  --ok:#0f766e; --okbg:#e7f5f2; --warn:#b45309; --warnbg:#fdf4e5; --bad:#b42318; --badbg:#fdeceb;
+  --violet:#6d4aff; --violetbg:#f2eeff; --shadow:0 1px 2px rgba(16,24,40,.05),0 8px 24px -14px rgba(16,24,40,.16);
+}
+@media (prefers-color-scheme:dark){
+  :root{
+    color-scheme:dark;
+    --bg:#0e1116; --card:#161a21; --card2:#1b2028; --line:#262d38; --fg:#e7eaf0;
+    --mute:#98a2b3; --dim:#6f7887; --acc:#6ea8ff; --acc2:#1b2a45;
+    --ok:#4ade80; --okbg:#123024; --warn:#fbbf24; --warnbg:#33270d; --bad:#f87171; --badbg:#3a1616;
+    --violet:#a78bfa; --violetbg:#251c42; --shadow:0 1px 2px rgba(0,0,0,.3),0 10px 30px -14px rgba(0,0,0,.6);
+  }
+}
+html,body{margin:0;padding:0}
+body{background:var(--bg);color:var(--fg);
+  font:14px/1.62 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;
+  -webkit-font-smoothing:antialiased}
+.wrap{max-width:1320px;margin:0 auto;padding:26px 22px 90px}
+code,.mono,pre{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+h1,h2,h3,h4{margin:0;font-weight:650;letter-spacing:-.01em}
+h1{font-size:20px}h2{font-size:15px}h4{font-size:13px}
+p{margin:0}
+small{color:var(--mute)}
+
+.hd{display:flex;flex-wrap:wrap;gap:14px;align-items:flex-start;justify-content:space-between;margin-bottom:14px}
+.hd .t{display:flex;flex-direction:column;gap:5px;min-width:280px}
+.hd .path{color:var(--mute);font-size:12px;word-break:break-all}
+.pill{display:inline-flex;align-items:center;gap:6px;padding:3px 9px;border-radius:999px;
+  font-size:12px;background:var(--card);border:1px solid var(--line);color:var(--mute)}
+.pill b{color:var(--fg);font-weight:600}
+.pills{display:flex;flex-wrap:wrap;gap:7px}
+.player{width:100%;margin:4px 0 14px}
+audio,video{width:100%;border-radius:12px;background:#000}
+video{max-height:340px}
+
+.layout{display:grid;grid-template-columns:minmax(0,1fr) 398px;gap:20px;align-items:start}
+@media (max-width:1120px){.layout{grid-template-columns:1fr}.panel{position:static!important}}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:17px 18px 15px;
+  box-shadow:var(--shadow);margin-bottom:16px}
+.hdrow{display:flex;align-items:baseline;justify-content:space-between;gap:12px;margin-bottom:12px}
+.sub{color:var(--mute);font-size:12px}
+.note{font-size:11.5px;color:var(--mute);margin-top:8px;line-height:1.55}
+.issue{font-size:12px;color:var(--mute);padding:2px 0}
+.issue b{color:var(--fg);font-weight:600}
+
+/* ---- 结论 ---- */
+.verdict{display:grid;grid-template-columns:repeat(auto-fit,minmax(148px,1fr));gap:9px}
+.vitem{background:var(--card2);border:1px solid var(--line);border-radius:11px;padding:10px 12px}
+.vitem .l{font-size:11px;color:var(--mute)}
+.vitem .v{font-size:16px;font-weight:650;font-variant-numeric:tabular-nums;margin-top:1px}
+.vitem small{font-size:11px}
+.vitem.ok{border-color:color-mix(in srgb,var(--ok) 40%,var(--line))}
+.vitem.bad{border-color:color-mix(in srgb,var(--bad) 40%,var(--line))}
+/* 标签在色条上方留足两行（名称 + 数值），竖线用绝对定位贴到底，
+   避免数值那一行被色条压住（曾经 9.8 / 16.0 就压在条上） */
+.ruler{position:relative;height:58px;margin:16px 2px 6px}
+/* 横轴左端 = 0 LUFS（最响，警示色）→ 右端 = −30 LUFS（最安静，弱化）。
+   刻度 p() 也是这个方向，两边必须一致，否则“越右越危险”会读反 */
+.ruler .track{position:absolute;left:0;right:0;top:34px;height:5px;border-radius:3px;
+  background:linear-gradient(90deg,var(--warn) 0%,var(--acc) 42%,var(--line) 100%)}
+.ruler .tk{position:absolute;top:44px;font-size:9.5px;color:var(--dim);transform:translateX(-50%)}
+.ruler .mk{position:absolute;top:0;height:36px;transform:translateX(-50%);text-align:center;
+  font-size:9.5px;line-height:1.12;white-space:nowrap;color:var(--mute)}
+.ruler .mk i{position:absolute;bottom:0;left:50%;transform:translateX(-50%);
+  display:block;width:2px;height:14px;background:var(--mute);border-radius:1px}
+.ruler .mk.after{color:var(--acc)}.ruler .mk.after i{background:var(--acc);height:16px}
+.ruler .mk.target{color:var(--ok)}.ruler .mk.target i{background:var(--ok);width:2px;height:12px}
+
+/* ---- 维度网格 ---- */
+.dims{display:grid;grid-template-columns:repeat(auto-fill,minmax(196px,1fr));gap:9px}
+.dim{background:var(--card2);border:1px solid var(--line);border-radius:11px;padding:10px 12px 11px;
+  position:relative;overflow:hidden}
+.dim:before{content:"";position:absolute;left:0;top:0;bottom:0;width:3px;background:var(--dim)}
+.dim.done:before{background:var(--ok)}
+.dim.warn:before{background:var(--warn)}
+.dim.skip:before{background:var(--line)}
+.dh{display:flex;align-items:center;gap:7px;margin-bottom:5px}
+.dh b{font-size:12.5px}
+.tag{margin-left:auto;font-size:10px;padding:1px 7px;border-radius:999px;
+  background:var(--card);border:1px solid var(--line);color:var(--mute);white-space:nowrap}
+.dim.done .tag{background:var(--okbg);border-color:transparent;color:var(--ok)}
+.dim.warn .tag{background:var(--warnbg);border-color:transparent;color:var(--warn)}
+.kv{display:flex;justify-content:space-between;gap:8px;font-size:11.5px;color:var(--mute)}
+.kv b{color:var(--fg);font-weight:600;font-variant-numeric:tabular-nums}
+.dim .act{font-size:11.5px;color:var(--mute);margin-top:6px;line-height:1.45}
+
+/* ---- 录制背景卡片 ---- */
+.card.ctx{border-left:3px solid var(--acc)}
+.ctxtext{font-size:12.5px;color:var(--fg);margin:4px 0 10px;line-height:1.55;
+  font-style:italic}
+.ctxgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:6px 18px;
+  margin-bottom:8px}
+.ctxgrid .kv{font-size:12px}
+.ctxstruct{display:flex;flex-wrap:wrap;gap:7px;margin-bottom:8px}
+.ctxstruct .pill{font-size:11.5px}
+
+/* ---- 动作清单 ---- */
+.act{display:flex;gap:12px;padding:11px 0;border-top:1px dashed var(--line)}
+.act:first-of-type{border-top:0;padding-top:2px}
+.act .n{flex:0 0 25px;height:25px;border-radius:8px;background:var(--acc2);color:var(--acc);
+  display:flex;align-items:center;justify-content:center;font-size:11px;font-weight:700;
+  font-variant-numeric:tabular-nums}
+.act .body{flex:1;min-width:0}
+.arow{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap}
+.act .g{font-size:10px;padding:1px 7px;border-radius:999px;background:var(--card2);
+  border:1px solid var(--line);color:var(--mute)}
+.act .d{font-size:12.5px;color:var(--fg);font-variant-numeric:tabular-nums}
+.act .w{font-size:11.5px;color:var(--mute);margin-top:2px}
+details summary{cursor:pointer;color:var(--acc);font-size:12.5px;margin-top:10px;list-style:none}
+details summary::-webkit-details-marker{display:none}
+details summary:before{content:"▸ ";font-size:10px}
+details[open] summary:before{content:"▾ "}
+.rl{font-size:11.5px;color:var(--mute);padding:5px 0 0 4px;line-height:1.5}
+
+/* ---- 图通用 ---- */
+.fig{background:var(--card2);border:1px solid var(--line);border-radius:11px;padding:10px 12px 6px}
+.fig svg{display:block;width:100%;height:auto;overflow:visible}
+.ax{font-size:9px;fill:var(--dim)}
+.axl{font-size:9.5px;fill:var(--mute);paint-order:stroke;stroke:var(--card2);stroke-width:3px;stroke-linejoin:round}
+.figcap{display:flex;justify-content:space-between;font-size:10.5px;color:var(--dim);margin-top:4px}
+.legend{display:flex;gap:14px;font-size:11px;color:var(--mute);margin:0 0 8px;flex-wrap:wrap}
+.legend i{display:inline-block;width:13px;height:6px;border-radius:3px;vertical-align:middle;margin-right:4px}
+
+/* ---- 频段 ---- */
+.band{display:grid;grid-template-columns:158px 1fr 54px;gap:10px;align-items:center;padding:2.5px 0;font-size:11.5px}
+.band .bl{color:var(--mute);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.band .bars{position:relative;height:17px;background:
+  repeating-linear-gradient(90deg,transparent,transparent calc(10% - 1px),var(--line) calc(10% - 1px),var(--line) 10%)}
+.band .bars i{position:absolute;left:0;top:1px;height:6px;border-radius:3px;background:var(--dim);opacity:.55}
+.band .bars i.aft{top:9px;background:var(--acc);opacity:.9}
+.band .dv{text-align:right;font-variant-numeric:tabular-nums;font-weight:600;font-size:11px}
+.band .dv.up{color:var(--ok)}.band .dv.dn{color:var(--warn)}
+
+/* ---- 时间轴 ---- */
+.tl{position:relative;margin:6px 0 2px}
+.tl .row{position:relative;height:26px;border-radius:7px;background:
+  repeating-linear-gradient(90deg,var(--line),var(--line) 1px,transparent 1px,transparent 12px);overflow:hidden}
+.tl i{position:absolute;top:0;bottom:0}
+.tl .music{background:linear-gradient(180deg,var(--acc),color-mix(in srgb,var(--acc) 65%,#000));opacity:.85;border-radius:5px}
+.tl .mute{background:repeating-linear-gradient(45deg,var(--warnbg),var(--warnbg) 5px,color-mix(in srgb,var(--warn) 40%,transparent) 5px,color-mix(in srgb,var(--warn) 40%,transparent) 10px);
+  border:1px dashed var(--warn);border-radius:5px}
+/* "只压人声"用紫色斜纹，和"整段归零"（橙色斜纹）必须一眼分得开：
+   前者底下还压着音乐，后者是真空白 */
+.tl .voice{background:repeating-linear-gradient(45deg,var(--violetbg),var(--violetbg) 5px,
+  color-mix(in srgb,var(--violet) 45%,transparent) 5px,color-mix(in srgb,var(--violet) 45%,transparent) 10px);
+  border:1px dashed var(--violet);border-radius:5px}
+.tl .tick{position:absolute;top:28px;font-size:9.5px;color:var(--dim);transform:translateX(-50%)}
+.tl .lab{position:absolute;font-size:9.5px;color:var(--mute);transform:translateX(-50%);white-space:nowrap;top:-13px}
+
+/* ---- 段落条 & 热力图 ---- */
+.secstrip{position:relative;height:34px;border-radius:7px;background:var(--card2);
+  border:1px solid var(--line);overflow:hidden;margin:4px 0 2px}
+.secstrip i{position:absolute;top:0;bottom:0;border-right:1px solid var(--card)}
+.secstrip i.quiet{background:repeating-linear-gradient(45deg,var(--warnbg),var(--warnbg) 4px,
+  color-mix(in srgb,var(--warn) 30%,transparent) 4px,color-mix(in srgb,var(--warn) 30%,transparent) 8px)}
+.heatwrap{overflow-x:auto;margin-top:10px;padding-bottom:4px}
+table.heat{border-collapse:separate;border-spacing:2px;width:auto;min-width:100%;table-layout:auto}
+table.heat th,table.heat td{padding:2px;border:0;text-align:center;font-size:9.5px;
+  white-space:nowrap;color:var(--mute)}
+table.heat th.bl{text-align:right;padding-right:6px;font-size:10px;color:var(--mute);white-space:nowrap}
+table.heat td.c{min-width:26px;height:22px;border-radius:4px;font-variant-numeric:tabular-nums;
+  font-weight:600;color:var(--fg)}
+table.heat tr.tl th{font-size:9px;color:var(--dim);font-weight:400}
+
+/* ---- 声部卡片 ---- */
+.stems{display:grid;grid-template-columns:repeat(auto-fill,minmax(196px,1fr));gap:9px}
+.stem{background:var(--card2);border:1px solid var(--line);border-radius:11px;padding:10px 11px}
+.stem .sh{display:flex;align-items:baseline;gap:6px;margin-bottom:6px}
+.stem .sh b{font-size:12.5px}
+.stem .sh span{font-size:10px;color:var(--dim)}
+.stem .sh em{margin-left:auto;font-style:normal;font-size:11px;font-weight:700;color:var(--acc)}
+.meter{height:5px;border-radius:3px;background:var(--line);overflow:hidden;margin:3px 0 6px}
+.meter i{display:block;height:100%;background:var(--acc);border-radius:3px}
+.meter.lf i{background:var(--warn)}
+.stem .kv{font-size:11px}
+.stem .chips{margin-top:6px}
+.chip{font-size:10px;padding:1px 7px;border-radius:999px;background:var(--acc2);color:var(--acc);
+  display:inline-block;margin:2px 3px 0 0;white-space:nowrap}
+.chip.mut{background:var(--card);color:var(--mute);border:1px solid var(--line)}
+.chip.warn{background:var(--warnbg);color:var(--warn)}
+table{width:100%;table-layout:fixed;border-collapse:collapse;font-size:11.5px;font-variant-numeric:tabular-nums}
+th,td{text-align:left;padding:6px 7px;border-bottom:1px solid var(--line);white-space:nowrap}
+th{color:var(--mute);font-weight:500;font-size:10.5px}
+tr:last-child td{border-bottom:0}
+td.wrap{white-space:normal;min-width:160px}
+
+/* ---- 面板 ---- */
+.panel{position:sticky;top:18px}
+.panel .card{margin-bottom:13px}
+.panel h2{display:flex;align-items:center;gap:8px}
+.hint{font-size:11.5px;color:var(--mute);margin:2px 0 10px}
+.knob{margin:12px 0}
+.kh{display:flex;align-items:baseline;justify-content:space-between;gap:8px}
+.kh b{font-size:12.5px}
+.kh .sub{font-size:10.5px}
+.val{font-size:11px;font-variant-numeric:tabular-nums;color:var(--acc);font-weight:700}
+.val.zero{color:var(--dim);font-weight:400}
+input[type=range]{width:100%;margin:5px 0 0;accent-color:var(--acc);height:18px}
+.ends{display:flex;justify-content:space-between;font-size:10.5px;color:var(--dim);gap:8px;margin-top:1px}
+.ends span{max-width:48%}
+.ends span:last-child{text-align:right}
+select,input[type=number]{width:100%;padding:6px 8px;border-radius:8px;border:1px solid var(--line);
+  background:var(--card2);color:var(--fg);font:inherit;font-size:12px}
+.row2{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.say{background:var(--card2);border:1px dashed var(--line);border-radius:10px;padding:10px 12px;
+  font-size:12.5px;min-height:50px;line-height:1.55}
+.say.empty{color:var(--dim)}
+.btn{display:flex;align-items:center;justify-content:center;gap:7px;width:100%;padding:10px;
+  border-radius:10px;border:1px solid transparent;background:var(--acc);color:#fff;
+  font:inherit;font-size:13px;font-weight:600;cursor:pointer;margin-top:10px}
+.btn.ghost{background:transparent;border-color:var(--line);color:var(--fg);font-weight:500}
+.btn:hover{filter:brightness(1.06)}
+.btn:disabled{opacity:.4;cursor:not-allowed}
+
+.modal{position:fixed;inset:0;background:rgba(8,10,14,.55);display:none;z-index:50;padding:4vh 16px;overflow:auto}
+.modal.on{display:block}
+.modal .box{max-width:840px;margin:0 auto;background:var(--card);border:1px solid var(--line);
+  border-radius:16px;box-shadow:0 24px 60px -20px rgba(0,0,0,.5);padding:20px 20px 16px}
+.mh{display:flex;align-items:center;justify-content:space-between;margin-bottom:12px}
+.modal textarea{width:100%;height:52vh;resize:vertical;border-radius:10px;border:1px solid var(--line);
+  background:var(--card2);color:var(--fg);padding:12px;font:12px/1.55 ui-monospace,Menlo,Consolas,monospace}
+.mfoot{display:flex;gap:8px;margin-top:10px}
+.mfoot .btn{margin-top:0}
+.x{background:transparent;border:0;color:var(--mute);font-size:20px;cursor:pointer;line-height:1}
+.warnbox{background:var(--warnbg);border:1px solid color-mix(in srgb,var(--warn) 30%,var(--line));
+  border-radius:10px;padding:10px 12px;font-size:12.5px}
+.warnbox ul{margin:6px 0 0;padding-left:18px}
+.warnbox li{margin:3px 0}
+.kbd{font-size:10.5px;padding:1px 6px;border-radius:5px;border:1px solid var(--line);
+  background:var(--card2);color:var(--mute);font-family:ui-monospace,Menlo,monospace}
+
+/* ---- 逐轨处方的文字行 & 折叠附录 ---- */
+.stem .todo{margin-top:5px;font-size:11px;line-height:1.55;color:var(--dim)}
+.stem .gate{margin-top:3px;font-size:11px;font-weight:600;color:var(--violet)}
+details.card{margin-top:14px}
+details.card>summary{cursor:pointer;list-style:none;padding:13px 16px;font-size:13px;
+  font-weight:600;color:var(--dim);border-radius:12px;border:1px solid var(--line);
+  background:var(--card)}
+details.card>summary::-webkit-details-marker{display:none}
+details.card>summary:hover{color:var(--fg);border-color:color-mix(in srgb,var(--acc) 35%,var(--line))}
+details.card[open]>summary{margin-bottom:-1px;border-bottom-left-radius:0;border-bottom-right-radius:0}
+details.card .foldbody,details.card>div{padding:2px 16px 6px}
+.foldh{font-size:12px;color:var(--dim);font-weight:600;margin:12px 0 4px}
+.listen{margin:8px 0 2px}
+.listen .issue{margin:4px 0}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <div class="hd">
+    <div class="t">
+      <h1>音频清理报告 · {{NAME}}</h1>
+      <div class="path">{{INPUT}}</div>
+      <div class="pills">{{PILLS}}</div>
+    </div>
+  </div>
+  {{PLAYER}}
+
+  <div class="layout">
+    <main>
+
+      {{CONTEXT}}
+
+      <section class="card">
+        <div class="hdrow"><h2>一、结论</h2><span class="sub">{{MODE}} · 耗时 {{ELAPSED}}s</span></div>
+        <div class="verdict">{{VERDICT}}</div>
+        <div class="ruler" id="ruler"></div>
+      </section>
+
+      <section class="card">
+        <div class="hdrow"><h2>二、各轨处理（分轨实测 → 逐轨处方）</h2>
+          <span class="sub" id="stemsub"></span></div>
+        <div id="stemcards" class="stems"></div>
+        <p class="note">每轨处方只来自它自己的测量：「&lt;80Hz 占比」在 bass 轨是乐器本体（不能动），
+          在 other 轨是房间隆隆（该削）。说话段<b>只压 vocals / other</b>，四条乐器轨原样保留。</p>
+      </section>
+
+      <section class="card">
+        <div class="hdrow"><h2>三、总线处理（所有轨合起来之后的统一处理）</h2>
+          <span class="sub">均衡曲线 · 每个点都是"实测偏差 → 处方"</span></div>
+        <div class="legend">
+          <span><i style="background:var(--dim);opacity:.6"></i>零线</span>
+          <span><i style="background:var(--acc)"></i>本轮实际响应</span>
+          <span><i style="background:var(--violet)"></i>调参后预览</span>
+          <span><i style="background:var(--warn)"></i>陷波点</span>
+          <span><i style="background:var(--acc);opacity:.2"></i>各段落浮动范围</span>
+        </div>
+        <div class="fig"><div id="eqfig"></div></div>
+        <div id="eqlist" class="chips" style="margin-top:10px"></div>
+        <p class="note">读法：曲线在 0 线以下 = 该频段被收；以上 = 被补。宽包是"做平衡"，
+          细尖是"修窄峰"。Q 越大越窄，越容易只动问题不动音色。</p>
+      </section>
+
+      <section class="card">
+        <div class="hdrow"><h2>四、频段平衡变化</h2>
+          <span class="sub">看"变化"列，不看绝对值（整体响度会一起降）</span></div>
+        <div class="legend"><span><i style="background:var(--dim);opacity:.55"></i>处理前</span>
+          <span><i style="background:var(--acc)"></i>处理后</span></div>
+        <div id="bands"></div>
+        <p class="note">判断改善的要点：低频段比中高频段多降了多少 —— 那才是平衡的改善。</p>
+      </section>
+
+      <section class="card">
+        <div class="hdrow"><h2>五、段落动态处理（跟着歌曲走）</h2>
+          <span class="sub" id="secsub"></span></div>
+        <div class="legend">
+          <span><i style="background:var(--acc)"></i>段落（高度=电平）</span>
+          <span><i style="background:var(--warnbg);border:1px solid var(--warn)"></i>安静段</span>
+          <span>热力图：<b style="color:var(--acc)">提升</b> / <b style="color:var(--warn)">收</b></span>
+        </div>
+        <div class="secstrip" id="secstrip"></div>
+        <div class="heatwrap"><table class="heat" id="secheat"></table></div>
+        <p class="note">同一首歌里副歌和主歌不是同一种声音：副歌低频爆发、主歌安静、间奏可能只剩贝斯。
+          用一条固定曲线，必然「副歌轰、主歌空」。所以按 1 秒步长扫全程，把歌切成若干段，
+          每段按它自己相对整首的频段偏离做微调（单段 ±上限、相邻段步进限幅、边界 0.6s 斜坡）。</p>
+      </section>
+
+      <section class="card">
+        <div class="hdrow"><h2>六、结构与去人声（长度一个样本都不动）</h2>
+          <span class="sub">讲话只压人声轨，音乐/掌声照旧</span></div>
+        <div class="tl" id="timeline"></div>
+        <div id="tlnotes"></div>
+        <p class="note">去掉一段声音 ≠ 剪掉一段时间。所有处理都在原时间轴上做：
+          讲话段只把 vocals / other 压下去，四条乐器轨不动；只有确认"这段既无音乐也无环境声"时才整段归零。</p>
+      </section>
+
+      <section class="card">
+        <div class="hdrow"><h2>七、局限与复听</h2></div>
+        {{RISK}}
+        <div class="listen">
+          <p class="issue">1. 先听 0–10 秒：说话声没了，但伴奏/掌声还在，边界没有「咔哒」。</p>
+          <p class="issue">2. 听低频：还有「轰」但贝斯音高可辨（没有变成空洞）。</p>
+          <p class="issue">3. 听 2–5kHz：不刺耳但仍能听清细节（没有变闷）。</p>
+          <p class="issue">4. 听整体：播完不累，可以连看一小时。</p>
+        </div>
+        <p class="note">听完觉得该往哪边调，用右边面板 —— 拖完点「生成下一步提示词」。</p>
+      </section>
+
+      <details class="card fold">
+        <summary>附：完整决策记录（{{NRA}} 条依据）· 十维覆盖 {{DONE}}/{{TOTAL}} · 原始诊断</summary>
+        <div class="dims">{{DIMS}}</div>
+        {{ACTIONS}}
+        <h3 class="foldh">逐条决策依据</h3>
+        <div>{{RATIONALE}}</div>
+        <h3 class="foldh">体检时检出的问题（原始诊断，未处理前的判断）</h3>
+        <div>{{ISSUES}}</div>
+      </details>
+    </main>
+
+    <aside class="panel">
+      <div class="card">
+        <h2>调参 · 下一轮往哪调</h2>
+        <p class="hint">滑杆是「相对上一轮还要再动多少」，不是绝对值。拖动即更新曲线、句子与命令。</p>
+        <div class="fig" style="padding:8px 10px 2px"><div id="preview"></div></div>
+        <div class="chips" style="margin-top:8px"><span class="chip mut" id="cnt">—</span></div>
+      </div>
+
+      <div class="card">
+        <div id="knobs"></div>
+        <div class="knob"><div class="kh"><b>嗡嗡声</b><span class="sub">工频 / 低频隆起</span></div>
+          <select id="hum"></select></div>
+        <div class="knob"><div class="kh"><b>头尾静音</b><span class="sub">只填空，不裁切</span></div>
+          <select id="mute">
+            <option value="keep">保持上一轮</option>
+            <option value="head">头段讲话静音</option>
+            <option value="tail">尾段讲话静音（需分轨判断）</option>
+            <option value="both">头尾都静音</option>
+            <option value="none">都不要静音（保留开头）</option>
+          </select></div>
+        <div id="stemwrap">
+          <div class="knob"><div class="kh"><b>分轨</b><span class="sub">再拆一次更细，但更慢</span></div>
+            <select id="stems"></select></div>
+          <div class="knob"><div class="kh"><b>分轨权重</b><span class="sub">低=更保留原混音（防幻觉）</span>
+            <span class="val" id="wv"></span></div>
+            <input type="range" id="weight" min="0.4" max="1" step="0.05"></div>
+          <div id="stemsgains"></div>
+        </div>
+        <div class="knob"><div class="kh"><b>段落动态</b><span class="sub">跟着歌曲走</span></div>
+          <select id="tone">
+            <option value="auto">跟随（默认）</option>
+            <option value="gentle">更保守（±1.5dB）</option>
+            <option value="strong">更积极（±4dB）</option>
+            <option value="off">整首一刀切（关闭）</option>
+          </select></div>
+        <div class="knob"><div class="kh"><b>空间</b></div>
+          <div class="row2">
+            <label class="chip mut" style="display:flex;gap:6px;align-items:center">
+              <input type="checkbox" id="dereverb" style="width:auto"> 去混响</label>
+            <label class="chip mut" style="display:flex;gap:6px;align-items:center">
+              <input type="checkbox" id="mono" style="width:auto"> 低频单声道</label>
+          </div></div>
+      </div>
+
+      <div class="card">
+        <h2>实时听感</h2>
+        <p class="hint">这句话会原样作为 --feedback，让 AI 也读懂你的方向。</p>
+        <div class="say empty" id="say"></div>
+        <div class="note">精确参数（--tune，以此为准）：</div>
+        <div class="mono" id="tunebox" style="font-size:11px;color:var(--mute);word-break:break-all;margin-top:4px"></div>
+        <div class="note">将执行的命令：</div>
+        <pre class="mono" id="cmdbox" style="font-size:11px;white-space:pre-wrap;word-break:break-all;color:var(--mute);margin:4px 0 0"></pre>
+        <button class="btn" id="genbtn">生成下一步提示词</button>
+        <p class="note">提示词自包含（路径 / 上一轮参数 / 命令 / 硬约束），可直接粘给 AI 或照抄执行。</p>
+      </div>
+    </aside>
+  </div>
+</div>
+
+<div class="modal" id="modal">
+  <div class="box">
+    <div class="mh"><h2>下一步提示词（可直接交给 AI 执行）</h2>
+      <button class="x" id="close" aria-label="关闭">×</button></div>
+    <textarea id="prompt" spellcheck="false"></textarea>
+    <div class="mfoot">
+      <button class="btn" id="copybtn">复制提示词</button>
+      <button class="btn ghost" id="dlbtn">下载 .md</button>
+      <button class="btn ghost" id="copytune">只复制 --tune</button>
+    </div>
+    <p class="note">以 --tune 为准：自然语言会被关键词解析成乘数（近似），dB 与开关才是精确值。
+      若调整与实测冲突（例如高底噪却要空气感），引擎会拒绝并说明，不会硬提。</p>
+  </div>
+</div>
+
+<script>
+const D = {{DATA_JSON}};
+/* ===== 工具 ===== */
+const $ = (s,r=document)=>r.querySelector(s);
+const $$ = (s,r=document)=>Array.from(r.querySelectorAll(s));
+const r1 = v=>Math.round(v*10)/10;
+const esc = s=>String(s==null?'':s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
+
+/* ===== 状态 ===== */
+const S = {low:0,presence:0,air:0,denoise:0,loudness:0,hum:'auto',mute:'keep',
+           stems:'same',weight:(D.cli&&D.cli.stem_weight)||0.85,sg:{},dereverb:false,mono:false,
+           tone:'auto'};
+(D.stem_list||[]).forEach(n=>S.sg[n]=0);
+
+/* ===== 曲线：通用绘制 ===== */
+const CW=660, CH=210, FMIN=20, FMAX=20000, DBMAX=12;
+const xOf=f=>(Math.log10(Math.max(f,FMIN)/FMIN)/Math.log10(FMAX/FMIN))*CW;
+const yOf=db=>CH/2-(clamp(db,-DBMAX,DBMAX)/DBMAX)*(CH/2-14);
+function pathOf(freq,vals){
+  return freq.map((f,i)=>`${i?'L':'M'}${xOf(f).toFixed(1)},${yOf(vals[i]||0).toFixed(1)}`).join(' ');
+}
+function gridLines(compact){
+  const fs=compact?[100,1000,10000]:[20,50,100,200,500,1000,2000,5000,10000,20000];
+  return fs.map(f=>`<line x1="${xOf(f).toFixed(1)}" y1="6" x2="${xOf(f).toFixed(1)}" y2="${CH-6}"
+    stroke="var(--line)" stroke-width="1"/>`+
+    (compact?'':`<text class="ax" x="${(xOf(f)+2).toFixed(1)}" y="${CH-1}">${f>=1000?(f/1000)+'k':f}</text>`)).join('');
+}
+function dbGrid(compact){
+  return [-12,-6,0,6,12].map(d=>`<line x1="0" y1="${yOf(d).toFixed(1)}" x2="${CW}" y2="${yOf(d).toFixed(1)}"
+    stroke="var(--line)" stroke-width="${d===0?1.4:1}" stroke-dasharray="${d===0?'0':'2 4'}"/>`+
+    (compact?'':`<text class="ax" x="1" y="${(yOf(d)-2).toFixed(1)}">${d>0?'+':''}${d}</text>`)).join('');
+}
+function bumpAt(f,bumps){let g=0;bumps.forEach(b=>{const o=Math.log2(f/b.f)/b.oct;g+=b.g*Math.exp(-0.5*o*o);});return g;}
+
+function knobBumps(){
+  const out=[];
+  (D.knobs||[]).forEach(k=>{
+    const v=S[k.id]||0; if(!v) return;
+    const specs=(v>=0?(k.eq_pos||k.eq):(k.eq_neg||k.eq))||[];
+    specs.forEach(s=>{ if(s.freq_hz) out.push({f:s.freq_hz,g:v*s.factor,oct:s.oct||1.0}); });
+  });
+  return out;
+}
+
+/* 节点标注：低频段节点密集（80/110/180/280/450…），按 x 距离贪心分行，避免字叠字 */
+function nodeMarks(nodes){
+  const offs=[-10,16,-23,29], rowX=[[],[],[],[]];
+  const sorted=[...nodes].sort((a,b)=>a.freq_hz-b.freq_hz);
+  let dots='', labels='';
+  sorted.forEach(n=>{
+    const x=xOf(n.freq_hz), y=yOf(n.gain_db);
+    dots+=`<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="3.4" fill="var(--acc)"
+      stroke="var(--card)" stroke-width="1.2"/>`;
+    if(Math.abs(n.gain_db)<0.4) return;
+    let r=0;
+    while(r<3 && rowX[r].some(px=>Math.abs(px-x)<54)) r++;
+    rowX[r].push(x);
+    const txt=(n.freq_hz>=1000?(n.freq_hz/1000).toFixed(1)+'k':n.freq_hz.toFixed(0))
+      +(n.gain_db>0?' +':' ')+n.gain_db.toFixed(1);
+    const ly=clamp(y+offs[r],10,CH-4);
+    labels+=`<text class="axl" x="${x.toFixed(1)}" y="${ly.toFixed(1)}"
+      text-anchor="middle">${txt}</text>`;
+  });
+  return {dots,labels};
+}
+
+/* 主图：本轮 EQ 曲线 + 节点标注 + 调参预览 */
+function drawEq(){
+  const c=D.curve||{}; const freq=c.f||[]; const base=c.db||[];
+  const bumps=knobBumps();
+  const pv=freq.map((f,i)=>(base[i]||0)+bumpAt(f,bumps));
+  const {dots,labels}=nodeMarks(D.eq_nodes||[]);
+  const notches=(D.notches||[]).map(n=>{
+    const x=xOf(n.freq_hz);
+    return `<line x1="${x.toFixed(1)}" y1="8" x2="${x.toFixed(1)}" y2="${CH-10}"
+      stroke="var(--warn)" stroke-width="1.4" stroke-dasharray="3 3" opacity=".85"/>`+
+      `<text class="axl" x="${x.toFixed(1)}" y="8" text-anchor="middle" fill="var(--warn)">${n.freq_hz.toFixed(0)}Hz</text>`;
+  }).join('');
+  const cr=D.curve_range||null;
+  const env=cr?`<path d="${pathOf(freq,cr.hi)}L${(function(){
+      let o='';for(let i=freq.length-1;i>=0;i--){o+=`L${xOf(freq[i]).toFixed(1)},${yOf(cr.lo[i]||0).toFixed(1)}`;}return o;})().slice(1)}Z"
+      fill="var(--acc)" opacity=".16"/>`: '';
+  $('#eqfig').innerHTML = `<svg viewBox="0 0 ${CW} ${CH}" preserveAspectRatio="none">
+    ${dbGrid()}${gridLines()}${env}
+    <path d="${pathOf(freq,base)}" fill="none" stroke="var(--acc)" stroke-width="2.2" stroke-linejoin="round"/>
+    ${bumps.length?`<path d="${pathOf(freq,pv)}" fill="none" stroke="var(--violet)" stroke-width="2"
+      stroke-dasharray="5 4" opacity=".95"/>`:''}
+    ${dots}${labels}${notches}
+  </svg>`;
+  // 曲线说明 chips
+  $('#eqlist').innerHTML = (D.eq_nodes||[]).map(n=>{
+    const dir=n.gain_db>0?'+':'';
+    return `<span class="chip">${n.kind==='highshelf'?'高架 ':''}${n.freq_hz>=1000?(n.freq_hz/1000).toFixed(1)+'kHz':n.freq_hz.toFixed(0)+'Hz'}
+      ${dir}${n.gain_db.toFixed(1)}dB${n.q&&n.kind==='peaking'?` Q${n.q}`:''}</span>`;
+  }).join('') || '<span class="chip mut">本轮未做均衡</span>';
+}
+
+/* 面板小图：只画预览 */
+function drawPreview(){
+  const c=D.curve||{}; const freq=c.f||[]; const base=c.db||[];
+  const bumps=knobBumps();
+  const pv=freq.map((f,i)=>(base[i]||0)+bumpAt(f,bumps));
+  $('#preview').innerHTML = `<svg viewBox="0 0 ${CW} ${CH}" preserveAspectRatio="none">
+    ${dbGrid(true)}${gridLines(true)}
+    <path d="${pathOf(freq,base)}" fill="none" stroke="var(--dim)" stroke-width="1.6" opacity=".75"/>
+    <path d="${pathOf(freq,pv)}" fill="none" stroke="${bumps.length?'var(--violet)':'var(--acc)'}"
+      stroke-width="2.2" ${bumps.length?'stroke-dasharray="5 4"':''}/>
+  </svg>`;
+}
+
+/* ===== 频段对比 ===== */
+function drawBands(){
+  const b=D.bands||{}; const wrap=$('#bands');
+  if(!(b.labels||[]).length){wrap.innerHTML='<p class="sub">（未取得处理后频谱，略过对比图）</p>';return;}
+  const MAX=-72;
+  const pct=v=>clamp((v-MAX)/(0-MAX)*100,0,100);
+  wrap.innerHTML=b.labels.map((lb,i)=>{
+    const a=b.before[i], c=(b.after||[])[i];
+    const dv=(c==null)?null:(c-a);
+    return `<div class="band"><span class="bl" title="${esc(lb)}">${esc(lb)}</span>
+      <span class="bars"><i style="width:${pct(a).toFixed(1)}%"></i>
+        ${c==null?'':`<i class="aft" style="width:${pct(c).toFixed(1)}%"></i>`}</span>
+      <span class="dv ${dv==null?'':(dv>0?'up':'dn')}">${dv==null?'—':(dv>0?'+':'')+dv.toFixed(1)}</span></div>`;
+  }).join('');
+}
+
+/* ===== 时间轴 ===== */
+function drawTimeline(){
+  const t=D.timeline||{}; const dur=t.duration||1;
+  const box=$('#timeline');
+  const p=v=>clamp(v/dur*100,0,100);
+  const mutes=(t.mutes||[]).map(([a,b],i)=>
+    `<i class="mute" style="left:${p(a)}%;width:${Math.max(p(b)-p(a),0.35)}%"></i>`).join('');
+  const voices=(t.voices||[]).map(([a,b])=>
+    `<i class="voice" style="left:${p(a)}%;width:${Math.max(p(b)-p(a),0.35)}%"></i>`).join('');
+  const ms=t.music_start||0, me=t.music_end;
+  const music=(me!=null&&me>ms)
+    ? `<i class="music" style="left:${p(ms)}%;width:${Math.max(p(me)-p(ms),0.4)}%"></i>` : '';
+  let ticks='';
+  const n=6, clock=dur>=60;
+  const fmtT=tt=>clock
+    ? Math.floor(tt/60)+':'+String(Math.round(tt%60)).padStart(2,'0')
+    : tt.toFixed(1)+'s';
+  for(let i=0;i<=n;i++){
+    const tt=dur*i/n;
+    ticks+=`<span class="tick" style="left:${p(tt).toFixed(2)}%">${fmtT(tt)}</span>`;
+  }
+  box.innerHTML=`<div class="row">${music}${voices}${mutes}</div>${ticks}<div style="height:18px"></div>`;
+  const notes=[];
+  if(ms) notes.push(`演奏起点 ${ms.toFixed(2)}s`);
+  if(me!=null) notes.push(`乐器停止 ${me.toFixed(2)}s`);
+  if(t.tail_is_speech===true) notes.push('结尾判为<b>讲话</b> → 只压人声，音乐/掌声保留');
+  if(t.tail_is_speech===false) notes.push('结尾判为自然收尾/掌声 → 不动');
+  (t.voices||[]).forEach(([a,b])=>notes.push(
+    `只压人声 ${a.toFixed(2)}–${b.toFixed(2)}s（${(b-a).toFixed(2)}s，${t.voice_gate_db||-80}dB）`));
+  (t.mutes||[]).forEach(([a,b])=>notes.push(`整段归零 ${a.toFixed(2)}–${b.toFixed(2)}s（${(b-a).toFixed(2)}s）`));
+  $('#tlnotes').innerHTML=notes.length
+    ? '<div class="chips" style="margin-top:6px">'+notes.map(x=>`<span class="chip mut">${x}</span>`).join('')+'</div>'
+    : '<p class="note">本轮无结构处理。</p>';
+}
+
+/* ===== 段落动态 ===== */
+function drawSections(){
+  const S_=D.sections;
+  const strip=$('#secstrip'), heat=$('#secheat');
+  if(!S_||!(S_.list||[]).length){
+    $('#secsub').textContent='本轮未做段落分析';
+    strip.innerHTML='<div style="padding:7px 10px;color:var(--dim);font-size:11.5px">'+
+      '整首使用同一条静态曲线。若这首歌前后差别大（副歌爆发、主歌安静），'+
+      '可在右侧「段落动态」里打开。</div>';
+    heat.innerHTML='';return;
+  }
+  const L=S_.list, dur=Math.max(D.meta.duration||1,0.001);
+  const lv=L.map(x=>x.level_db), lvMax=Math.max(...lv), lvMin=Math.min(...lv);
+  $('#secsub').textContent=`${L.length} 段 · 窗口 ${S_.window_sec}s / 步长 ${S_.hop_sec}s · 档位 ${S_.strength}`;
+  // 段落条：宽度=时长，高度=电平
+  strip.innerHTML=L.map(x=>{
+    const w=Math.max((x.end_sec-x.start_sec)/dur*100,0.4);
+    const pct=(x.level_db-lvMin)/Math.max(lvMax-lvMin,1);
+    const h=Math.round(10+pct*22);
+    const cls=x.kind==='quiet'?'quiet':'';
+    return `<i class="${cls}" style="left:${(x.start_sec/dur*100).toFixed(2)}%;
+      width:${w.toFixed(2)}%;top:${34-h}px;height:${h}px;bottom:auto;
+      background:${x.kind==='quiet'?'':(x.kind==='loud'?'var(--acc)':'color-mix(in srgb,var(--acc) 62%,transparent)')}"
+      title="${x.start_sec.toFixed(1)}–${x.end_sec.toFixed(1)}s · ${x.level_db.toFixed(1)}dB · ${x.kind}"></i>`;
+  }).join('');
+  // 热力图：4 带 × 段落
+  const bands=S_.bands||['<120Hz','120–400','400–3k','>3k'];
+  const gmax=Math.max(0.5,...L.map(x=>Math.max(...x.gain_db.map(Math.abs))));
+  const cell=v=>{
+    const a=Math.min(Math.abs(v)/gmax,1);
+    const bg=v>=0?`color-mix(in srgb,var(--acc) ${(a*72).toFixed(0)}%,transparent)`
+                 :`color-mix(in srgb,var(--warn) ${(a*72).toFixed(0)}%,transparent)`;
+    return `<td class="c" style="background:${bg}" title="${v.toFixed(2)}dB">${Math.abs(v)<0.05?'':(v>0?'+':'')+v.toFixed(1)}</td>`;
+  };
+  let html='<tr class="tl"><th class="bl">时间</th>'+
+    L.map(x=>`<th>${x.start_sec.toFixed(0)}s</th>`).join('')+'</tr>';
+  bands.forEach((bn,bi)=>{
+    html+=`<tr><th class="bl">${esc(bn.replace(/<[^>]+>/g,''))}</th>`+
+      L.map(x=>cell(x.gain_db[bi]||0)).join('')+'</tr>';
+  });
+  heat.innerHTML=html;
+}
+
+/* ===== 声部卡片 ===== */
+function drawStems(){
+  const s=D.stems, box=$('#stemcards');
+  if(!s){box.innerHTML='<p class="issue">本轮 <span class="kbd">未分轨</span>：'+
+    '整体 EQ 无法分别处理各乐器，声部糊在一起时改不动；也做不到"只去人声、保留音乐"。'+
+    '需要时用 <span class="kbd">--stems force</span> 再跑一次。</p>';
+    $('#stemsub').textContent='整体处理（Tier 0）· 无逐轨处方';return;}
+  $('#stemsub').textContent=`模型 ${s.model} · 分轨层权重 ${s.weight}`;
+  const rmsMax=Math.max(...s.rows.map(r=>Math.abs(r.rms)),1);
+  const fmtEq=e=>e.replace(/^peaking\s+/,'').replace(/dB\s+Q=([\d.]+)$/,' (Q$1)').replace(/^notch\s+/,'陷波 ');
+  box.innerHTML=s.rows.map(r=>{
+    const lvl=clamp((r.rms-rmsMax+40)/40*100,4,100);
+    const lf=clamp((r.lf+40)/40*100,0,100);
+    const eq=(r.eq||[]).map(e=>`<span class="chip">${esc(fmtEq(e))}</span>`).join('')
+      || '<span class="chip mut">EQ 不动（本轨没有需要修的峰）</span>';
+    // 每条处方都要能念出来："这一轨到底做了什么"，而不是只有一行 EQ 缩写
+    const todo=[];
+    if(r.hpf) todo.push(`高通 ${r.hpf}Hz`);
+    if(r.denoise>0) todo.push(`降噪 ${r.denoise.toFixed(2)}`);
+    if(r.hum) todo.push(`工频 ${r.hum}Hz 陷波`);
+    todo.push(`电平 ${r.gain>0?'+':''}${r.gain.toFixed(1)}dB`);
+
+    const issues=(r.issues||[]).map(i=>`<span class="chip warn">${esc(i)}</span>`).join('');
+    return `<div class="stem">
+      <div class="sh"><b>${esc(r.cn)}</b><span>${esc(r.name)}</span><em>${r.gain>0?'+':''}${r.gain.toFixed(1)}dB</em></div>
+      <div class="meter"><i style="width:${lvl.toFixed(0)}%"></i></div>
+      <div class="kv"><span>RMS ${r.rms.toFixed(1)}dB</span><span>SNR ${r.snr.toFixed(0)}dB</span></div>
+      <div class="kv"><span>重心 ${r.centroid.toFixed(0)}Hz</span><span>&lt;80Hz 占比 ${r.lf.toFixed(1)}dB</span></div>
+      <div class="meter lf" style="margin-top:4px"><i style="width:${lf.toFixed(0)}%"></i></div>
+      <div class="todo">${todo.join(' · ')}</div>
+      ${r.gate?`<div class="gate">◼ ${esc(r.gate)}</div>`:''}
+      <div class="chips">${eq}${issues}</div></div>`;
+  }).join('');
+
+}
+
+/* ===== 响度尺 ===== */
+function drawRuler(){
+  const r=D.result||{}; const box=$('#ruler');
+  const lo=-30, hi=0, span=hi-lo;
+  const p=v=>clamp((hi-v)/span*100,0,100);
+  const w=box.clientWidth||640;
+  // 标签是两行（名称 + 数值），横向占 ~36px；两个标记的像素距离小于这个值就必然叠字。
+  // 与其错行硬排，不如合并成一句话——"两者几乎一样"本身就是结论。
+  const near=(x,y)=>x!=null&&y!=null&&Math.abs(p(x)-p(y))/100*w<38;
+  const bA=r.lufs_before, aF=r.lufs_after, tg=r.target;
+  let marks=[];
+  if(near(bA,aF)&&near(aF,tg)){
+    marks=[{v:aF,t:'处理前后 = 目标',cls:'after target'}];
+  }else if(near(aF,tg)){
+    if(bA!=null) marks.push({v:bA,t:'处理前',cls:''});
+    marks.push({v:aF,t:'处理后 = 目标',cls:'after target'});
+  }else if(near(bA,aF)){
+    marks.push({v:aF,t:'处理前后 ≈ 一致',cls:'after'});
+    if(tg!=null) marks.push({v:tg,t:'目标',cls:'target'});
+  }else{
+    if(bA!=null) marks.push({v:bA,t:'处理前',cls:''});
+    if(aF!=null) marks.push({v:aF,t:'处理后',cls:'after'});
+    if(tg!=null) marks.push({v:tg,t:'目标',cls:'target'});
+  }
+  const tk=[-30,-24,-18,-14,-12,-9,-6].map(v=>`<span class="tk" style="left:${p(v).toFixed(1)}%">${v}</span>`).join('');
+  box.innerHTML=`<div class="track"></div>${tk}`+marks.map(m=>{
+    const x=p(m.v);
+    // 贴边时把标签往里推，避免一半被容器裁掉
+    const edge = x<7 ? '0' : (x>93 ? '-100%' : '-50%');
+    const align = x<7 ? 'left' : (x>93 ? 'right' : 'center');
+    return `<div class="mk ${m.cls}" style="left:${x.toFixed(1)}%;transform:translateX(${edge});text-align:${align}">`+
+      `${m.t}<br>${m.v.toFixed(1)}<i></i></div>`;
+  }).join('');
+}
+
+/* ===== 面板 ===== */
+function knobHTML(k){
+  const cur=S[k.id]||0;
+  return `<div class="knob" data-id="${k.id}">
+    <div class="kh"><b>${esc(k.title)}</b><span class="sub">${esc(k.sub)}</span>
+      <span class="val ${cur===0?'zero':''}" id="v-${k.id}">${cur===0?'不动':(cur>0?'+'+cur:cur)}</span></div>
+    <input type="range" min="${k.min}" max="${k.max}" step="1" value="${cur}" id="s-${k.id}">
+    <div class="ends"><span>← ${esc(k.left)}</span><span>${esc(k.right)} →</span></div></div>`;
+}
+function renderPanel(){
+  $('#knobs').innerHTML=(D.knobs||[]).map(knobHTML).join('');
+  (D.knobs||[]).forEach(k=>{
+    const el=$('#s-'+k.id); if(!el) return;
+    el.addEventListener('input',e=>{
+      S[k.id]=parseInt(e.target.value,10)||0;
+      const lab=$('#v-'+k.id);
+      lab.textContent=S[k.id]===0?'不动':(S[k.id]>0?'+'+S[k.id]:String(S[k.id]));
+      lab.classList.toggle('zero',S[k.id]===0);
+      sync();
+    });
+  });
+  $('#hum').innerHTML=(D.hum_options||[]).map(o=>
+    `<option value="${o.v}" ${o.v===S.hum?'selected':''}>${esc(o.label)}</option>`).join('');
+  $('#hum').addEventListener('change',e=>{S.hum=e.target.value;sync();});
+  $('#mute').addEventListener('change',e=>{S.mute=e.target.value;sync();});
+  $('#stems').innerHTML=[['same','沿用上一轮判断'],['force','再分轨一次（更细）'],['off','不用分轨（更快）']]
+    .map(([v,t])=>`<option value="${v}" ${v===S.stems?'selected':''}>${t}</option>`).join('');
+  $('#stems').addEventListener('change',e=>{S.stems=e.target.value;sync();});
+  const w=$('#weight'); w.value=S.weight;
+  $('#wv').textContent=S.weight.toFixed(2);
+  w.addEventListener('input',e=>{S.weight=parseFloat(e.target.value)||0.85;$('#wv').textContent=S.weight.toFixed(2);sync();});
+  const list=D.stem_list||[];
+  if(list.length){
+    $('#stemsgains').innerHTML=list.map(n=>`
+      <div class="knob" style="margin:8px 0">
+        <div class="kh"><b>${esc(D.stem_cn[n]||n)}</b><span class="val zero" id="v-sg-${n}">不动</span></div>
+        <input type="range" min="-2" max="2" step="1" value="0" id="s-sg-${n}" style="height:14px">
+      </div>`).join('');
+    list.forEach(n=>{
+      $('#s-sg-'+n).addEventListener('input',e=>{
+        S.sg[n]=parseInt(e.target.value,10)||0;
+        const lab=$('#v-sg-'+n);
+        lab.textContent=S.sg[n]===0?'不动':(S.sg[n]>0?'+'+S.sg[n]:String(S.sg[n]));
+        lab.classList.toggle('zero',S.sg[n]===0);
+        sync();
+      });
+    });
+  } else { $('#stemwrap').style.display='none'; }
+  $('#tone').value=S.tone;
+  $('#tone').addEventListener('change',e=>{S.tone=e.target.value;sync();});
+  $$('#dereverb,#mono').forEach(el=>el.addEventListener('change',e=>{S[el.id]=el.checked;sync();}));
+}
+
+/* ===== 调参 / 句子 / 命令 / 提示词 ===== */
+function buildTune(){
+  const eq=[],out={eq},notes=[];
+  (D.knobs||[]).forEach(k=>{
+    const v=S[k.id]||0; if(!v) return;
+    const specs=(v>=0?(k.eq_pos||k.eq):(k.eq_neg||k.eq))||[];
+    specs.forEach(s=>eq.push({kind:s.kind||'peaking',freq_hz:s.freq_hz,gain_db:r1(v*s.factor),q:s.q||0.9}));
+    if(k.delta) out[k.delta]=r1(v*k.factor);
+    notes.push(`${k.title} ${v>0?'+':''}${v}档`);
+  });
+  if(S.hum!=='auto'){out.hum=S.hum;notes.push('嗡嗡声 '+S.hum);}
+  if(S.mute!=='keep'){out.mute=S.mute;notes.push('静音 '+S.mute);}
+  if(S.stems==='force'){out.force_stems=true;notes.push('再分轨');}
+  const sg={};Object.keys(S.sg).forEach(n=>{if(S.sg[n])sg[n]=S.sg[n];});
+  if(Object.keys(sg).length){out.stem_gain_db=sg;notes.push('声部 '+JSON.stringify(sg));}
+  if(S.tone!=='auto'){out.dynamic_tone=S.tone;notes.push('段落动态 '+S.tone);}
+  if(S.dereverb){out.dereverb=true;notes.push('去混响');}
+  if(S.mono){out.mono_bass=true;notes.push('低频单声道化');}
+  if(notes.length) out.note='报告面板：'+notes.join('；');
+  return out;
+}
+function sayList(){
+  const p=[];
+  (D.knobs||[]).forEach(k=>{
+    const v=S[k.id]||0; if(!v) return;
+    const s=(k.say||{})[String(v)]; if(s) p.push(s);
+  });
+  if(S.hum==='off') p.push('嗡嗡声这块先别动了，别再收低频');
+  if(S.hum==='soft') p.push('嗡嗡声稍微去掉一点点');
+  if(S.hum==='strong') p.push('嗡嗡声很明显，要彻底压掉');
+  if(S.mute==='head'||S.mute==='both') p.push('开头有人在说话，去掉');
+  if(S.mute==='tail'||S.mute==='both') p.push('结尾有人在说话，去掉');
+  if(S.mute==='none') p.push('头尾都别静音，保留开头');
+  if(S.stems==='force') p.push('再分一次轨，让层次更清楚');
+  Object.keys(S.sg).forEach(n=>{
+    if(!S.sg[n]) return;
+    const t=(D.stem_say[n]||{})[S.sg[n]>0?'+':'-'];
+    if(t) p.push(t);   /* 新乐器没有内置说法时，只走 --tune.stem_gain_db */
+  });
+  if(S.dereverb) p.push('声音有点空，混响重');
+  if(S.mono) p.push('低频有点散');
+  return p;
+}
+const sayText=()=>{const p=sayList();return p.length?p.join('；')+'。':'';};
+function needStems(){
+  return S.mute==='tail'||S.mute==='both'||S.stems==='force'||Object.keys(S.sg).some(n=>S.sg[n]);
+}
+function buildCmd(tune){
+  const cli=D.cli||{};
+  const q=s=>'"'+String(s).replace(/"/g,'\\"')+'"';
+  const outDir=(D.meta.output||'').replace(/[^\/\\]+$/,'').replace(/\/$/,'')||'./cleaned';
+  const stemsFlag=needStems()?'force':(S.stems==='off'?'off':(cli.stems||'auto'));
+  const L=['cd '+q(D.meta.skill_root),'python3 scripts/audioclean.py run '+q(D.meta.input),
+           '  --out '+q(outDir),'  --force'];
+  const st=sayText();
+  if(st) L.push('  --feedback '+q(st));
+  if(tune) L.push('  --tune '+q(JSON.stringify(tune)));
+  L.push('  --profile '+(cli.profile||'band-live-video'));
+  // 调参里已经带了静音诉求时不再写 --mute-scope，避免命令自相矛盾
+  // （例如用户选"头尾都静音"，命令行却还写着上一轮的 pre-roll）
+  if(!tune.mute && cli.mute_scope) L.push('  --mute-scope '+cli.mute_scope);
+  L.push('  --stems '+stemsFlag);
+  if(stemsFlag!=='off') L.push('  --stems-weight '+S.weight);
+  if(cli.model) L.push('  --model '+cli.model);
+  if(cli.device&&cli.device!=='auto') L.push('  --device '+cli.device);
+  return L.join(' \\\n');
+}
+function buildPrompt(){
+  const tune=buildTune(), st=sayText(), R=D.result||{}, M=D.meta||{};
+  const L=[];
+  L.push('【任务】对同一条现场录音做第二轮清理（依据上一轮 HTML 报告的调参）');
+  L.push('素材：'+M.input);
+  L.push('上一轮输出：'+M.output);
+  L.push('上一轮报告：'+M.report_html+'（同目录）');
+  L.push('');
+  L.push('一、我要的方向（可直接当 --feedback 用）');
+  L.push(st?'「'+st+'」':'（本轮没有改听感，只动了下方的精确参数）');
+  L.push('');
+  L.push('二、精确调参（--tune，以此为准；自然语言只表达方向，dB 才是真值）');
+  L.push(JSON.stringify(tune));
+  L.push('');
+  L.push('三、直接可跑的命令');
+  L.push(buildCmd(tune));
+  L.push('');
+  L.push('四、上一轮实际做了什么（对照，避免重复叠加同一处）');
+  (D.actions||[]).forEach(a=>L.push('- ['+a.group+'] '+a.title+'：'+(a.detail||'')
+    +(a.why?'｜依据：'+a.why:'')));
+  L.push('目标响度 '+(R.target!=null?R.target:'-16')+' LUFS / 限幅 '+(R.peak_limit!=null?R.peak_limit:'-1.5')
+    +' dBTP；实测 '+(R.lufs_before!=null?R.lufs_before:'?')+' → '+(R.lufs_after!=null?R.lufs_after:'?')
+    +' LUFS；时长 '+(R.len_src!=null?R.len_src:'?')+'s → '+(R.len_dst!=null?R.len_dst:'?')+'s');
+  L.push('');
+  L.push('五、口径（把"档"翻译成动作）');
+  L.push('- 低频 ±N 档 ≈ 120Hz 宽 Q0.9 的 N dB');
+  L.push('- 清晰度 +N ≈ 3kHz +0.8N dB 且 300Hz −0.5N dB；−N ≈ 3.5kHz −0.9N dB');
+  L.push('- 空气感 +N ≈ 12kHz 高架 +0.8N dB（SNR<38dB 时不建议，会放大嘶声）');
+  L.push('- 降噪 +N ≈ --denoise 在上一轮基础上 +0.1N（上限 0.85）');
+  L.push('- 响度 ±N ≈ --target-lufs 偏移 N');
+  L.push('- 嗡嗡声：off=完全不做工频/低频隆起；soft=×0.42；auto=按实测；strong=×1.3');
+  L.push('- 分轨权重：0.4–1.0，越低越保留原混音（防分轨幻觉）');
+  L.push('- 段落动态：auto=跟随歌曲段落做时变 EQ（±2.5dB，相邻段≤1.5dB，边界 0.6s 斜坡）；'
+    +'gentle=±1.5dB；strong=±4dB；off=整首一条静态曲线');
+  L.push('');
+  L.push('六、硬约束（不许违反）');
+  L.push('- 输出必须与原素材等长：头尾静音只填空、不裁切，样本数不变');
+  L.push('- 尾段静音必须先分轨判断"乐器停 + 人声仍活跃"，否则保留现场氛围');
+  L.push('- 若调参与实测冲突（如高底噪却要空气感），按实测拒绝并说明原因，不要硬提');
+  L.push('- 改完把新的 .report.html 也生成出来，方便我再调一轮');
+  return L.join('\n');
+}
+
+function sync(){
+  drawEq(); drawPreview();
+  const st=sayText();
+  const box=$('#say');
+  box.textContent=st||'（还没调。拖动上面的滑杆，这里会实时变成一句话。）';
+  box.classList.toggle('empty',!st);
+  const tune=buildTune();
+  $('#tunebox').textContent=JSON.stringify(tune);
+  $('#cmdbox').textContent=buildCmd(tune);
+  const empty=!tune.eq.length&&Object.keys(tune).length<=1;
+  $('#genbtn').disabled=empty;
+  $('#cnt').textContent=(tune.eq?tune.eq.length:0)+' 个 EQ 节点 · '
+    +Object.keys(tune).filter(k=>k!=='eq').length+' 项开关';
+}
+
+/* ===== 弹窗 ===== */
+function openModal(){$('#prompt').value=buildPrompt();$('#modal').classList.add('on');}
+function closeModal(){$('#modal').classList.remove('on');}
+async function copyText(t){
+  try{await navigator.clipboard.writeText(t);return true;}
+  catch(e){const ta=document.createElement('textarea');ta.value=t;document.body.appendChild(ta);
+    ta.select();let ok=false;try{ok=document.execCommand('copy');}catch(_){}
+    document.body.removeChild(ta);return ok;}
+}
+function flash(btn,txt){const old=btn.textContent;btn.textContent=txt;setTimeout(()=>btn.textContent=old,1500);}
+function download(name,text){
+  const b=new Blob([text],{type:'text/markdown;charset=utf-8'});
+  const a=document.createElement('a');a.href=URL.createObjectURL(b);a.download=name;a.click();
+  setTimeout(()=>URL.revokeObjectURL(a.href),3000);
+}
+
+document.addEventListener('DOMContentLoaded',()=>{
+  drawRuler(); drawBands(); drawSections(); drawTimeline(); drawStems();
+  renderPanel(); sync();
+  $('#genbtn').addEventListener('click',openModal);
+  $('#close').addEventListener('click',closeModal);
+  $('#modal').addEventListener('click',e=>{if(e.target.id==='modal')closeModal();});
+  document.addEventListener('keydown',e=>{if(e.key==='Escape')closeModal();});
+  $('#copybtn').addEventListener('click',async e=>{
+    const ok=await copyText($('#prompt').value);
+    flash(e.currentTarget,ok?'已复制 ✓':'复制失败，请手动选中');
+  });
+  $('#dlbtn').addEventListener('click',()=>{
+    const base=(D.meta.input_name||'audio').replace(/\.[^.]+$/,'');
+    download(base+'_tune_提示词.md',$('#prompt').value);
+  });
+  $('#copytune').addEventListener('click',async e=>{
+    const ok=await copyText($('#tunebox').textContent);
+    flash(e.currentTarget,ok?'已复制 ✓':'复制失败');
+  });
+});
+</script>
+</body>
+</html>
