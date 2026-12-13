@@ -168,6 +168,9 @@ python3 scripts/audioclean.py run 素材.mp4 \
 # 只要「一点点」嗡嗡声 + 去掉头尾讲话（会自动先分轨判断）
 python3 scripts/audioclean.py run 素材.mp4 --feedback "稍微去掉一点点嗡嗡声，去掉头尾一些人讲话的声音"
 
+# 只想稍减房间反射（强度 0.15；只作用 300Hz 以上，不抽薄贝斯）
+python3 scripts/audioclean.py run 素材.wav --tune '{"dereverb":true,"dereverb_amount":0.15}'
+
 # 用报告面板生成的精确调参（推荐用于第二轮）
 python3 scripts/audioclean.py run 素材.mp4 --out ./cleaned --force \
   --tune '{"eq":[{"freq_hz":120,"gain_db":-2,"q":0.9}],"hum":"off"}'
@@ -241,6 +244,8 @@ python3 scripts/audioclean.py context-help
 | 去掉结尾讲话 | `--feedback "结尾有人在说话"`（会自动分轨，用人声轨确认） |
 | 头尾的人声都想清（音乐保留） | `--feedback "去掉头尾一些人讲话的声音"` 或 `--mute-scope head-tail` |
 | 只要"一点点"嗡嗡声/只削轻微 | 原话带上「一点点 / 稍微」——引擎会把强度降到 0.42 倍 |
+| 只想稍减房间反射（不抹干） | `--tune '{"dereverb":true,"dereverb_amount":0.15}'`（0.05–0.6；只作用 300Hz 以上） |
+| 反射很重、要更彻底 | `dereverb_amount` 0.3–0.4，或改用分离式去混响模型（Tier 2） |
 | 嗡嗡声很明显，想彻底压 | 原话带上「很明显 / 很严重」——强度升到 1.3 倍 |
 | 用户说"嗡嗡声别动了" | `--hum off`（连工频陷波一起关掉） |
 | 第二轮微调（听了报告后） | 用报告面板生成的 `--tune '<JSON>'`，比再传一遍原话准 |
@@ -320,6 +325,14 @@ python3 scripts/audioclean.py context-help
     拢成一首。加多了会"假、糊"，所以默认 light、SNR<25dB 时干脆关掉（glue 会把底噪
     也糊一遍）。立体声宽度用 Mid/Side，只放大 Side 不动 Mid，保单声道兼容。响度提升
     沿用 target_lufs + 两遍校正 + limiter，不另设母带响度目标。master 只在总线做一次。
+
+17. **去混响有三条硬约束**：① 只在总线做一次（逐轨做会叠 6 层、把尾音切碎）；
+    ② 只作用 **300Hz 以上**（低频是直达声与贝斯基频，全频段谱减会把低频抽薄、变空洞）；
+    ③ 两声道共用同一个 Mid 掩码（各自独立算会让尾音左右衰减不一致、声像漂移）。
+    实现是"50ms 延迟 + 0.3s 余响"的谱减，**只能压尾巴的绝对能量，不会改变直达/反射比**
+    ——实测密集连续演奏里，tail 与 direct 几乎同比例下降（各约 -0.7dB），比值只改善 0.2dB。
+    所以强度必须保守（默认 0.35，"一点点" 0.15）：加大强度的第一后果是音色变闷，
+    不是"更干"。真要彻底去反射，得上分离式模型（Tier 2），不要靠把 amount 拉满。
 
 ---
 
