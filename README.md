@@ -1,6 +1,6 @@
 # BandLive Audio Cleaner
 
-把「乐队现场录像 / 排练录音」救回可听状态的清理工具。
+乐队现场/排练素材的整理、清理与成品制作工具（四条主线，见 `SKILL.md`）。
 
 它不是"降噪插件"，而是模拟一次**受控的重混音**：
 先诊断（哪里异常、多严重）→ 分轨（拆成可分别处理的成分）→ 逐轨修复 → 按混音逻辑重组 →
@@ -50,11 +50,15 @@ SKILL.md                        # Skill 定义与工作流（AI 执行入口）
 docs/
   PRD.md                        # 产品需求文档
   sample-analysis.md            # 真实样片实测画像（参数依据来源）
-references/
+  references/
   mixing-playbook.md            # 混音/频段/诊断/处方知识库（决策规则的出处）
+  material-organization.md      # 多素材整理：波峰对齐原理、踩坑与验收记录
 scripts/
-  audioclean.py                 # CLI（analyze / run / bootstrap / feedback-help）
-  bootstrap.sh                  # 分轨环境安装（demucs + torch + 模型预热）
+  audioclean.py                 # 主线 A CLI（analyze / run / bootstrap / feedback-help）
+  material_organize.py          # 主线 B CLI（self-test / align / segments / cut）
+  multisource_master.py         # 主线 C CLI（analyze / stems / select / master / run）
+  video_lyrics.py               # 主线 D CLI（build / fetch / self-test）
+  bootstrap.sh                  # 主线 A 分轨环境安装（demucs + torch + 模型预热）
   ac_core/
     media.py                    # 探测、流式解码、等长编码、视频回封、长度校验
     dsp.py                      # 滤波器、谱门限降噪、动态 EQ、LUFS、VAD、音阶判定
@@ -99,10 +103,45 @@ tests/
 提示词里有两条通道：`--feedback` 是自然语言（近似，给 AI 读懂方向），
 `--tune` 是精确 dB 与开关（**以它为准**）。所以"再收 2dB"不会被悄悄解析成"再乘 1.3"。
 
+## 另一条主线：多素材整理（视频剪辑用）
+
+同一场排练有多个机位视频 + 多条独立录音、素材混在一起时，走 `SKILL.md` 的**分支 B**：
+按音频波峰对齐 → 定位歌曲分段 → 按歌分组裁切 → 统一命名。**不做分轨、不做任何音频处理**，
+只按时间码截取原始素材，临时目录与输出都建在原素材所在盘。
+
+```bash
+python3 scripts/material_organize.py self-test
+python3 scripts/material_organize.py align <素材...或目录> --work "<素材目录>/_整理工作"
+python3 scripts/material_organize.py segments --work "<素材目录>/_整理工作"
+python3 scripts/material_organize.py cut --work "<素材目录>/_整理工作" --auto-roles       # 预览
+python3 scripts/material_organize.py cut --work "<素材目录>/_整理工作" --auto-roles --run  # 执行
+```
+
+详见 `references/material-organization.md`。
+
+## 另外两条主线：多源择优合成 / 视频歌词生成
+
+**分支 C：多源择优合成 + Master** —— 同一首歌已有多个对齐的机位/录音时，
+客观体检后择优单源或 6 分轨逐声部择优重组，再 Master 并两遍 loudnorm 提响度：
+
+```bash
+python3 scripts/multisource_master.py run --work "<素材目录>/_master" \
+  <素材1> <素材2> <素材3> --out "<歌曲目录>/<歌曲名>_母带_多源择优.wav" --compare-single
+```
+
+**分支 D：视频歌词生成** —— 严格按「用户歌词 → 按歌名/原唱搜同步歌词 → 试识别反查已知歌曲 → 最后全文识别」，
+输出可导入剪映/PR/FCP 的 `.srt`、`.lrc`、`.txt`（可选 `.ass`）：
+
+```bash
+python3 scripts/video_lyrics.py build <视频> --title "歌名" --artist "原唱"
+python3 scripts/video_lyrics.py build <视频> --lyrics <歌词文件>
+```
+
 ## 依赖
 
 - **必需**：`ffmpeg` / `ffprobe`、Python 3.10+、`numpy`、`scipy`
 - **分轨可选**：`demucs`（`bootstrap` 自动安装，首次下载模型约 1–2GB）
 - **额外乐器模型可选**：`audio-separator`（`bootstrap --extra`）
+- **歌词识别兜底可选**：`mlx-whisper`（`~/.workbuddy/toolenvs/lyrics/.venv`，默认模型 `whisper-large-v3-turbo` 约 1.6GB）
 
 缺失依赖时自动降级并在报告中说明，**不会假装成功**。
