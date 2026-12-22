@@ -1,10 +1,35 @@
 # BandLive Audio Cleaner
 
-乐队现场/排练素材的整理、清理与成品制作工具（四条主线，见 `SKILL.md`）。
+乐队现场/排练素材的整理、清理与成品制作工具（五条主线，见 `SKILL.md`）。
 
 它不是"降噪插件"，而是模拟一次**受控的重混音**：
 先诊断（哪里异常、多严重）→ 分轨（拆成可分别处理的成分）→ 逐轨修复 → 按混音逻辑重组 →
 **输出与原素材严格等长的音频或视频**（画面原样复制），方便直接回贴原时间轴。
+
+## 第一次用？先看这里
+
+不用懂「分轨 / LUFS / 母带」这些词，先回一个数字，我按你的情况一步步来：
+
+1. **修声音** —— 一条录像/录音闷、轰、有嗡嗡声、前面有人说话
+2. **理素材** —— 多个机位视频 + 多条录音混在一起，要分清并按歌分好（**不修声音**）
+3. **拼成品** —— 同一首歌有好几份录音，挑每样最好的合出一条干净成品
+4. **指定声部合成** —— 我有几段分开录的音频，要自己指定哪段当鼓、哪段当人声
+5. **配歌词** —— 给视频做同步歌词字幕
+
+也可以直接打印选择题：`python3 scripts/audioclean.py guide`。
+完整的小白访谈、填空模板与提示规范见 `references/onboarding.md`。
+
+**选 4 时这样声明就行**（我会先给确认表，你说对了再合成，原文件一个都不改）：
+
+```
+鼓 = drum_take.wav
+贝斯 = bass.m4a
+人声 = 主唱.wav
+底稿 = 现场混音.wav             # 可选：用它补齐没单独录的声部
+鼓 = 底鼓麦.wav 60% + 吊镲麦.wav 40%   # 同一声部多段按比例分布
+```
+
+也可以直接说大白话：「第一段是鼓，第二段是贝斯，第三段是主唱」。
 
 ## 快速开始
 
@@ -47,23 +72,26 @@ python3 scripts/audioclean.py run 现场.mp4 --stems force
 
 ```
 SKILL.md                        # Skill 定义与工作流（AI 执行入口）
+references/
+  onboarding.md                 # 小白交互手册：选择题、声明模板、进度与错误提示
+  mixing-playbook.md            # 混音/频段/诊断/处方知识库（决策规则的出处）
+  material-organization.md      # 多素材整理：波峰对齐原理、踩坑与验收记录
 docs/
   PRD.md                        # 产品需求文档
   sample-analysis.md            # 真实样片实测画像（参数依据来源）
-  references/
-  mixing-playbook.md            # 混音/频段/诊断/处方知识库（决策规则的出处）
-  material-organization.md      # 多素材整理：波峰对齐原理、踩坑与验收记录
 scripts/
-  audioclean.py                 # 主线 A CLI（analyze / run / bootstrap / feedback-help）
+  audioclean.py                 # 主线 A CLI（guide / analyze / run / bootstrap / feedback-help）
   material_organize.py          # 主线 B CLI（self-test / align / segments / cut）
   multisource_master.py         # 主线 C CLI（analyze / stems / select / master / run）
+  stem_assign.py                # 主线 E CLI（guide / template / parse / run / self-test）
   video_lyrics.py               # 主线 D CLI（build / fetch / self-test）
-  bootstrap.sh                  # 主线 A 分轨环境安装（demucs + torch + 模型预热）
+  bootstrap.sh                  # 分轨环境安装（demucs + torch + 模型预热）
   ac_core/
     media.py                    # 探测、流式解码、等长编码、视频回封、长度校验
     dsp.py                      # 滤波器、谱门限降噪、动态 EQ、LUFS、VAD、音阶判定
     analyze.py                  # 诊断（hum/窄峰/噪底/结构/问题清单）
     intent.py                   # 用户听感 → 处理意图
+    assignment.py               # 声部声明解析、权重分布、校验与确认表
     plan.py                     # 诊断+听感 → 处理计划（带 rationale）
     pipeline.py                 # 渲染（Tier0 / 分轨重混）、编码、限幅
     sections.py                 # 段落分析（1s 步长）+ 时变均衡增益曲线
@@ -119,7 +147,23 @@ python3 scripts/material_organize.py cut --work "<素材目录>/_整理工作" -
 
 详见 `references/material-organization.md`。
 
-## 另外两条主线：多源择优合成 / 视频歌词生成
+## 主线 E：指定声部合成（声明式，指定哪段录音归哪个声部）
+
+手上已有分开录的音频（或想自己指定），不用再对整条做 AI 分轨。先出确认表让你核对，确认后才合成：
+
+```bash
+python3 scripts/stem_assign.py template drum.wav bass.m4a vocal.wav   # 生成填空声明
+python3 scripts/stem_assign.py parse --declare "鼓=drum.wav 贝斯=bass.m4a 人声=vocal.wav" \
+  --files drum.wav bass.m4a vocal.wav                                # 只确认，不处理
+python3 scripts/stem_assign.py run --declare "鼓=drum.wav 贝斯=bass.m4a 人声=vocal.wav" \
+  --files drum.wav bass.m4a vocal.wav --out "<原素材目录>/声明合成_成品.wav"
+```
+
+支持「第一段是鼓，第二段是贝斯」这类大白话、同一声部按比例分布（`60% + 40%`）、
+「择优选一条」、以及声明 `底稿 = 现场混音.wav` 补齐未单独录的声部（补齐需要分轨环境）。
+原文件只读，成品附 `_assignment_report.json` 记录声明、来源、对齐、响度与降级说明。
+
+## 其余主线：多源择优合成 / 视频歌词生成
 
 **分支 C：多源择优合成 + Master** —— 同一首歌已有多个对齐的机位/录音时，
 客观体检后择优单源或 6 分轨逐声部择优重组，再 Master 并两遍 loudnorm 提响度：

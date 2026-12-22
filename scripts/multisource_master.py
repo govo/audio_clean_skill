@@ -293,6 +293,22 @@ def _loudnorm_two_pass(src: Path, dst: Path, target: float, tp: float, lra: floa
                 measured_LRA=float(m["input_lra"]))
 
 
+def soften_vocals(x: np.ndarray, sr: int, amount: float, work: Path) -> np.ndarray:
+    """柔化人声：削硬朗临场(3.2k)与齿音(7.5k)，轻增 220Hz 暖度；不改变时长。"""
+    src, dst = work / "_vocals_in.wav", work / "_vocals_soft.wav"
+    write_wav(src, x, sr)
+    filt = ",".join([
+        f"equalizer=f=220:t=o:w=1.0:g={0.8 * amount:.2f}",
+        f"equalizer=f=3200:t=o:w=1.0:g={-2.8 * amount:.2f}",
+        f"equalizer=f=7500:t=o:w=1.0:g={-2.2 * amount:.2f}",
+        f"volume={-1.2 * amount:.2f}dB",
+    ])
+    sh(["ffmpeg", "-v", "error", "-y", "-i", str(src), "-af", filt,
+        "-ar", str(sr), "-ac", "2", "-c:a", "pcm_f32le", str(dst)])
+    y, _ = read_wav(dst)
+    return y
+
+
 def cmd_master(args) -> None:
     work = Path(args.work)
     files = resolve_files(args)
@@ -306,6 +322,12 @@ def cmd_master(args) -> None:
         x, sr = read_wav(stem_dir(work, by_stem[choice[s]]) / f"{s}.wav")
         if x.ndim == 1:
             x = np.stack([x, x], 1)
+        if s == "vocals":
+            if getattr(args, "vocal_soften", 0.0) > 0:
+                x = soften_vocals(x, sr, args.vocal_soften, work)
+            gain_db = getattr(args, "vocal_gain", 0.0)
+            if abs(gain_db) > 1e-6:
+                x = (x.astype(np.float64) * (10.0 ** (gain_db / 20.0))).astype(np.float32)
         loaded[s] = x
     n = min(len(x) for x in loaded.values())
     acc = np.zeros((n, 2), dtype=np.float64)
@@ -323,7 +345,8 @@ def cmd_master(args) -> None:
     # 轻母带链：去极低频隆隆(<30Hz) → 胶水压缩 → 轻微立体声宽度
     filt = [f"highpass=f=28"]
     if args.glue:
-        filt.append("acompressor=threshold=-14dB:ratio=2:attack=20:release=150:makeup=1")
+        filt.append(f"acompressor=threshold=-14dB:ratio={args.glue_ratio}:"
+                    "attack=20:release=150:makeup=1")
     if args.width > 0:
         # M/S 宽度：side 乘 (1+width)，展开为 pan 的线性系数（ffmpeg pan 不支持括号）
         w = 1.0 + args.width
@@ -339,6 +362,8 @@ def cmd_master(args) -> None:
     post = media.measure_loudness(str(out))
     report = dict(
         sources=[f.name for f in files], stem_choice=used,
+        vocal_soften=args.vocal_soften,
+        vocal_gain_db=getattr(args, "vocal_gain", 0.0),
         master_chain=filt + [f"loudnorm two-pass I={args.lufs} TP={args.tp} LRA={args.lra}"],
         loudnorm_pass1=p1, output_loudness=post, output=str(out),
     )
@@ -411,6 +436,11 @@ def build_parser() -> argparse.ArgumentParser:
             s.add_argument("--glue", action="store_true", default=True, help="启用轻胶水压缩")
             s.add_argument("--no-glue", dest="glue", action="store_false")
             s.add_argument("--width", type=float, default=0.08, help="额外立体声宽度 0~0.3")
+            s.add_argument("--glue-ratio", type=float, default=2.0, help="胶水压缩比，默认 2；人声柔和可用 1.3~1.4")
+            s.add_argument("--vocal-soften", type=float, default=0.0,
+                           help="人声柔化强度 0~2（1=标准：削 3.2k 临场/7.5k 齿音，增 220Hz 暖度，回落 1.2dB）")
+            s.add_argument("--vocal-gain", type=float, default=0.0,
+                           help="人声轨纯电平增减 dB（不改音色，如 -1.2 表示人声压低 1.2dB）")
     sub.add_parser("self-test").set_defaults(func=lambda a: self_test())
     return p
 

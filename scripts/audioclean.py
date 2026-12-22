@@ -6,6 +6,7 @@
   python3 scripts/audioclean.py analyze  <文件|目录>            # 只体检，不改动
   python3 scripts/audioclean.py run      <文件|目录> [选项]     # 清理并输出
   python3 scripts/audioclean.py bootstrap [--extra]             # 安装分轨环境（demucs）
+  python3 scripts/audioclean.py guide                           # 小白入口：选择题 + 声明示例
   python3 scripts/audioclean.py feedback-help                   # 打印听感访谈话术
   python3 scripts/audioclean.py context-help                    # 打印录制背景访谈话术
 
@@ -496,19 +497,48 @@ def cmd_bootstrap(args) -> int:
     return subprocess.call(cmd)
 
 
+def cmd_guide(args) -> int:
+    print("=" * 66)
+    print("  第一次用？先回一个数字，我按你的情况一步步来")
+    print("=" * 66)
+    print("\n1. 修声音：一条录像/录音闷、轰、有嗡嗡声、前面有人说话")
+    print("2. 理素材：多个机位视频 + 多条录音混在一起，要分清并按歌分好（不修声音）")
+    print("3. 拼成品：同一首歌有好几份录音，挑每样最好的合出一条干净成品")
+    print("4. 指定声部合成：我有几段分开录的音频，要自己指定哪段当鼓、哪段当人声")
+    print("5. 配歌词：给视频做同步歌词字幕")
+    print("\n不知道选几也没关系，直接说「我有 X 个文件，想……」就行。")
+    print("\n如果选 4（指定哪段录音当哪个声部），可以这样告诉我：")
+    print("  鼓 = drum.wav")
+    print("  贝斯 = bass.m4a")
+    print("  人声 = 主唱.wav")
+    print("  底稿 = 现场混音.wav        # 可选：用它补齐没单独录的声部")
+    print("  鼓 = 底鼓麦.wav 60% + 吊镲麦.wav 40%   # 同一声部多段按比例分布")
+    print("  也可以说大白话：「第一段是鼓，第二段是贝斯，第三段是主唱」")
+    print("  我会先把「声部声明确认表」给你核对，你说对了再合成，原文件不动。")
+    print("\n常用入口：")
+    print("  python3 scripts/audioclean.py feedback-help      # 怎么描述「哪里难听」")
+    print("  python3 scripts/audioclean.py context-help       # 怎么描述「怎么录的」")
+    print("  python3 scripts/stem_assign.py guide             # 指定声部合成的完整引导")
+    print("  python3 scripts/stem_assign.py template <文件...> # 生成填空声明表")
+    print("\n完整的小白交互话术见 references/onboarding.md")
+    return 0
+
+
 def cmd_feedback_help(args) -> int:
     print(feedback_prompt())
-    print("\n可用说法示例（原话直接传给 --feedback）：")
+    print("\n可以直接照着说（整句发给我即可）：")
     for s in ["太闷了，人声听不清", "低频轰得很", "后面有点刺耳、齿音重",
               "底噪/嘶声很明显", "前面有人在说话，帮我静音掉", "鼓太弱了，不实",
-              "声音太散、没层次", "有点混响、发空", "太响了，有破音", "要更通透一点"]:
+              "声音太散、没层次", "有点混响、发空", "太响了，有破音", "要更通透一点",
+              "稍微去掉一点点嗡嗡声就行", "结尾有人在说话，音乐别动"]:
         print(f"  · {s}")
+    print("\n引擎会原样记下你的话，再翻译成处理动作；不会要求你填频率或参数。")
     return 0
 
 
 def cmd_context_help(args) -> int:
     print(context_prompt())
-    print("\n可用说法示例（原话直接传给 --context）：")
+    print("\n可以直接照着说（整句发给我即可）：")
     for s in ["手机iPhone直录的网课，室内有空调，开头有讲话，用于复盘",
               "乐队现场演出，现场用专业话筒拾音，结尾有掌声，准备发布",
               "声卡内录的弹唱，安静房间，近距离领夹麦",
@@ -593,6 +623,9 @@ def build_parser() -> argparse.ArgumentParser:
     b = sub.add_parser("bootstrap", help="安装分轨环境（demucs + 模型预热）")
     b.add_argument("--extra", action="store_true", help="额外安装 audio-separator（UVR 模型）")
     b.set_defaults(func=cmd_bootstrap)
+
+    g = sub.add_parser("guide", help="小白入口：选择题定位主线，含声部声明示例")
+    g.set_defaults(func=cmd_guide)
 
     fh = sub.add_parser("feedback-help", help="打印听感访谈话术与可用说法")
     fh.set_defaults(func=cmd_feedback_help)
