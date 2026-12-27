@@ -198,8 +198,10 @@ def run_master(src: str, dst: str, spec: MasterSpec, *,
     attempts: List[dict] = []
     chain = ""
     m_out: dict = {}
+    used_limit = limit
     prev_params = None
     for rnd in range(max(1, int(spec.max_rounds))):
+        used_limit = limit
         chain = build_chain(spec, gain, limit, sr)
         _encode(src, dst, chain, sample_rate=sr, channels=ch, codec=codec,
                 bitrate=bitrate, video=video)
@@ -209,7 +211,7 @@ def run_master(src: str, dst: str, spec: MasterSpec, *,
         if lufs is None or tp is None:
             raise media.MediaError("母带后无法测量输出响度/峰值，已中止")
         err = float(spec.target_lufs) - float(lufs)
-        tp_over = float(tp) - limit
+        tp_over = float(tp) - float(spec.true_peak_dbtp)
         params = (round(gain, 3), round(limit, 3))
         attempts.append({"round": rnd + 1, "gain_db": round(gain, 2),
                          "limit_dbtp": round(limit, 2), "lufs": float(lufs),
@@ -237,13 +239,14 @@ def run_master(src: str, dst: str, spec: MasterSpec, *,
     lufs = float(m_out["lufs"])
     tp = float(m_out["true_peak_dbfs"])
     ok_lufs = abs(float(spec.target_lufs) - lufs) <= spec.lufs_tol
-    ok_tp = tp <= limit + spec.tp_tol
+    ok_tp = tp <= float(spec.true_peak_dbtp) + spec.tp_tol
     return {
         "ok": bool(ok_lufs and ok_tp),
         "ok_lufs": bool(ok_lufs),
         "ok_true_peak": bool(ok_tp),
         "target_lufs": float(spec.target_lufs),
-        "true_peak_limit_dbtp": round(limit, 2),
+        "true_peak_limit_dbtp": round(float(spec.true_peak_dbtp), 2),
+        "applied_limit_dbtp": round(used_limit, 2),
         "lossy_headroom_db": round(headroom, 2),
         "gain_db": round(gain, 2),
         "lufs_in": float(lufs_in),
