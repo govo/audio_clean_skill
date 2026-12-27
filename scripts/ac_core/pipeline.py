@@ -23,6 +23,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import subprocess
@@ -270,105 +271,13 @@ def render_tier0(src: str, diag: Diagnosis, plan: ProcessPlan, raw_path: str,
 # 分轨路径（Tier 1）
 # --------------------------------------------------------------------------
 
-# 默认六分轨模型：BS-RoFormer bs_6stem_fixed（比 htdemucs_6s 精度更高）
-# 保留 DEMUCS_MODEL 名称以兼容旧引用；htdemucs_6s 仍可作为回退模型显式指定
-DEMUCS_MODEL = "bs_6stem_fixed"
-DEMUCS_STEMS = ["drums", "bass", "other", "vocals", "guitar", "piano"]
+# 分轨（六分轨）已拆到独立模块 ac_core/separation.py；这里只做转发，保持旧引用兼容。
+from .separation import (  # noqa: E402,F401
+    DEMUCS_MODEL, DEMUCS_STEMS, SEPARATION_INFO_FILE, SIX_STEM_FALLBACK,
+    find_demucs, probe_stems, separate, separator_available,
+)
 
-
-def separator_available() -> bool:
-    """至少有一个 6 分轨后端可用（BS-RoFormer 或 demucs）。"""
-    from . import bs_roformer
-    return bs_roformer.backend_available() or find_demucs() is not None
-
-
-def find_demucs() -> Optional[List[str]]:
-    """返回可执行的 demucs 命令前缀（list），找不到返回 None。"""
-    env = os.environ.get("AUDIOCLEAN_DEMUCS")
-    if env:
-        if os.path.exists(env):
-            return [env]
-        if shutil.which(env):
-            return [env]
-    base = os.path.expanduser("~/.workbuddy/toolenvs/audioclean")
-    for bindir in (os.path.join(base, ".venv", "bin"), os.path.join(base, "bin")):
-        exe = os.path.join(bindir, "demucs")
-        if os.path.exists(exe):
-            return [exe]
-        py = os.path.join(bindir, "python")
-        if os.path.exists(py):
-            # 用 python -m 更稳：不依赖 console_scripts 的 shebang 解释器
-            probe = subprocess.run([py, "-c", "import demucs"], capture_output=True)
-            if probe.returncode == 0:
-                return [py, "-m", "demucs"]
-    exe = shutil.which("demucs")
-    if exe:
-        return [exe]
-    return None
-
-
-def separate(src: str, out_dir: str, model: str = DEMUCS_MODEL,
-             two_stems: Optional[str] = None, device: str = "auto",
-             progress=None) -> Dict[str, str]:
-    """跑分轨，返回 {stem_name: wav_path}。首次运行会自动下载模型。"""
-    from . import bs_roformer
-    if bs_roformer.is_bs6_model(model):
-        try:
-            return bs_roformer.run_cli(src, out_dir, model=model,
-                                       two_stems=two_stems, device=device,
-                                       progress=progress)
-        except Exception as e:
-            raise media.MediaError(f"BS-RoFormer 分轨失败：{e}") from e
-
-    cmd_prefix = find_demucs()
-    if not cmd_prefix:
-        raise media.MediaError(
-            "未找到可用的分轨后端。请先运行 scripts/bootstrap.sh 安装分轨环境，"
-            "或设置 AUDIOCLEAN_DEMUCS 指向 demucs 可执行文件。")
-
-    os.makedirs(out_dir, exist_ok=True)
-    # 显式指定 filename 模板：输出 <out>/<model>/<track>/<stem>.wav
-    # （不依赖版本默认值；找不到时会走 os.walk 兜底）
-    cmd = list(cmd_prefix) + ["-n", model, "-o", out_dir,
-                              "--filename", "{track}/{stem}.{ext}", "--int24"]
-    if two_stems:
-        cmd += ["--two-stems", two_stems]
-    if device != "auto":
-        cmd += ["-d", device]
-    cmd.append(src)
-
-    if progress:
-        progress(f"分轨中（{model}）… 首次运行会下载模型，可能需要几分钟")
-    proc = subprocess.run(cmd, capture_output=True, text=True)
-    if proc.returncode != 0:
-        tail = (proc.stderr or proc.stdout or "").strip()[-600:]
-        raise media.MediaError(f"分轨失败：{tail}")
-
-    # demucs 输出目录结构：out_dir/<model>/<track_name>/<stem>.wav
-    base = os.path.splitext(os.path.basename(src))[0]
-    stem_dir = os.path.join(out_dir, model, base)
-    if not os.path.isdir(stem_dir):
-        # 兼容不同 demucs 版本的目录命名
-        for root, _dirs, files in os.walk(out_dir):
-            if any(f.endswith(".wav") for f in files):
-                stem_dir = root
-                break
-    found = {}
-    for f in sorted(os.listdir(stem_dir)) if os.path.isdir(stem_dir) else []:
-        if f.endswith(".wav"):
-            found[os.path.splitext(f)[0]] = os.path.join(stem_dir, f)
-    if not found:
-        raise media.MediaError(f"分轨没有产生 wav 文件：{stem_dir}")
-    return found
-
-
-def _probe_stems(stems: Dict[str, str]) -> Tuple[int, int, int]:
-    """取统一采样率/声道/样本数（demucs 一般为 44100 立体声）。"""
-    infos = [media.probe(p) for p in stems.values()]
-    fs = infos[0].sample_rate
-    ch = max(i.channels for i in infos)
-    n = max(int(round(i.duration * i.sample_rate)) for i in infos)
-    return fs, ch, n
+_probe_stems = probe_stems
 
 
 def _tone_tv(y: np.ndarray, fs: int, dyn, start_sample: int) -> np.ndarray:
@@ -471,6 +380,8 @@ def render_stems(stems: Dict[str, str], diag: Diagnosis, plan: ProcessPlan,
 
     # 人声轨独立压缩：跨块延续包络，只作用于 vocals 轨，乐器动态不动
     vcomp_state = dsp.VocalCompState() if plan.vocal_comp else None
+    # 人声轨乐句级电平均衡：跨块延续句级包络与增益，只作用于 vocals 轨
+    vlevel_state = dsp.VocalLevelState() if plan.vocal_level else None
 
     # 总线：全局平衡 + 动态 + 单声道化 + 总增益
     bus_ctx = _ChainCtx(plan, diag, fs, ch)
@@ -522,9 +433,19 @@ def render_stems(stems: Dict[str, str], diag: Diagnosis, plan: ProcessPlan,
                 ys, ctx.tone_zi = dsp.apply_sos(ys, ctx.tone_sos, ctx.tone_zi)
                 if abs(ctx.plan.gain_db) > 1e-6:
                     ys = (ys * (10 ** (ctx.plan.gain_db / 20.0))).astype(np.float32)
+                # 人声单独电平均衡：先按乐句把整句电平拉齐（补开头偏小的句子），
+                # 再进压缩器管音节峰值；只动 vocals 轨，乐器轨不动
+                if name == "vocals" and vlevel_state is not None:
+                    ys = dsp.vocal_leveler(ys, fs, vlevel_state, **plan.vocal_level)
                 # 人声单独压缩：压住忽大忽小的唱声并用 makeup 抬响度，乐器轨不动
                 if name == "vocals" and vcomp_state is not None:
                     ys = dsp.vocal_compressor(ys, fs, vcomp_state, **plan.vocal_comp)
+                # 人声局部提升：用户点名的字/句额外线性增益（按全局样本偏移定位，跨块连续）；
+                # 目标轨由条目里的 stem 指定（默认 vocals），人声被分到 other 轨时也能局部抬
+                _rgn = [r for r in (getattr(plan, "vocal_region_boosts", None) or [])
+                        if r.get("stem", "vocals") == name]
+                if _rgn:
+                    ys = dsp.region_gain(ys, fs, _rgn, start_sample=written)
                 # 人声轨的讲话段在这里被压掉；其它轨的 mute_regions 是空的。
                 # other 轨也要压：htdemucs 把"非演唱的说话"常常分到 other，
                 # 只压 vocals 会留下半个讲话。乐器 4 轨不动 → 音乐本体保留。

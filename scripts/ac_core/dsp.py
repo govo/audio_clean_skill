@@ -409,6 +409,109 @@ def vocal_compressor(x: np.ndarray, fs: float, state: VocalCompState | None = No
     return (x * g[:, None]).astype(np.float32)
 
 
+class VocalLevelState:
+    """人声自动电平均衡器跨块延续的状态（dB，标量，L/R 共用不破坏声像）。"""
+
+    def __init__(self):
+        self.env_db = -120.0   # 慢跟踪的句级电平（dBFS）
+        self.gain_db = 0.0     # 已平滑的当前施加增益（dB）
+
+    def reset(self) -> None:
+        self.env_db = -120.0
+        self.gain_db = 0.0
+
+
+def vocal_leveler(x: np.ndarray, fs: float, state: VocalLevelState | None = None,
+                  target_db: float = -19.5, max_boost_db: float = 12.0,
+                  max_cut_db: float = 3.0, gate_db: float = -46.0,
+                  attack_ms: float = 120.0, release_ms: float = 600.0,
+                  smooth_ms: float = 40.0, hop_ms: float = 10.0) -> np.ndarray:
+    """人声轨自动电平均衡（增益骑行）：按乐句电平把忽大忽小的人声拉向同一目标。
+
+    与 vocal_compressor 的分工：压缩器管**音节/峰值级**动态（快 attack/release），
+    本函数管**乐句/段落级**平衡（慢包络 + 慢增益）——专门解决"开头第一句特别小声、
+    后面正常"这类整句电平不齐；同样只作用于 vocals 轨，乐器动态完全不动。
+
+    实现：每 10ms 用 RMS 估短时电平 → 慢 attack/release 跟踪句级电平 →
+    目标增益 = target_db − 句级电平，夹在 [−max_cut_db, +max_boost_db]，
+    句间静音（句级电平低于 gate_db）目标增益回到 0dB，不抬底噪 →
+    增益再做 smooth_ms 短平滑 → 线性插值回样本；跨块状态延续、等长、无阶梯。
+    """
+    if x.shape[0] == 0:
+        return x
+    if state is None:
+        state = VocalLevelState()
+
+    n = x.shape[0]
+    hop = max(1, int(round(fs * hop_ms / 1000.0)))
+    n_cells = (n + hop - 1) // hop
+    mono = x.mean(axis=1)
+    att_a, rel_a = _attack_release_coeffs(fs, attack_ms, release_ms)
+    att_h, rel_h = att_a ** hop, rel_a ** hop
+    sm_a, _ = _attack_release_coeffs(fs, smooth_ms, smooth_ms)
+    sm_h = sm_a ** hop
+
+    env = float(state.env_db)
+    gain = float(state.gain_db)
+    gains = np.empty(n_cells, dtype=np.float32)
+    for c in range(n_cells):
+        seg = mono[c * hop: min((c + 1) * hop, n)]
+        rms = float(np.sqrt(np.mean(seg * seg) + 1e-12))
+        lv = 20.0 * np.log10(rms + 1e-12)
+        a = att_h if lv > env else rel_h
+        env = a * env + (1.0 - a) * lv
+        if env < gate_db:
+            target_gain = 0.0
+        else:
+            target_gain = float(np.clip(target_db - env, -max_cut_db, max_boost_db))
+        gain = sm_h * gain + (1.0 - sm_h) * target_gain
+        gains[c] = 10 ** (gain / 20.0)
+
+    state.env_db = env
+    state.gain_db = gain
+    positions = (np.arange(n, dtype=np.float32) + 0.5) / hop - 0.5
+    g = np.interp(positions, np.arange(n_cells, dtype=np.float32), gains).astype(np.float32)
+    return (x * g[:, None]).astype(np.float32)
+
+
+def region_gain(x: np.ndarray, fs: float, regions: list[dict],
+                start_sample: int = 0, fade_ms: float = 60.0) -> np.ndarray:
+    """按时间段做线性增益（仅用于人声轨的局部乐句/字句提升）。
+
+    regions: [{"start_sec": a, "end_sec": b, "gain_db": g, "fade_ms": f(可省)}]。
+    用全局样本偏移 start_sample 定位，块不重叠、逐样本决定增益 → 跨块天然连续、
+    等长、无阶梯；每段两端用 raised-cosine 淡变（默认 60ms）避免爆音。
+    段内是纯线性增益（不引入压缩/失真），段外乘 1.0 完全不动。
+    """
+    if not regions or x.shape[0] == 0:
+        return x
+    n = x.shape[0]
+    t0 = start_sample / float(fs)
+    t = (start_sample + np.arange(n, dtype=np.float64)) / float(fs)
+    t_end = t0 + n / float(fs)
+    total = np.ones(n, dtype=np.float64)
+    for r in regions:
+        ta = float(r["start_sec"])
+        tb = float(r["end_sec"])
+        if tb <= t0 or ta >= t_end:
+            continue
+        db = float(r["gain_db"])
+        if abs(db) < 1e-6:
+            continue
+        f = max(0.0, float(r.get("fade_ms", fade_ms)) / 1000.0)
+        w = np.zeros(n, dtype=np.float64)
+        w[(t >= ta) & (t <= tb)] = 1.0
+        if f > 0:
+            rise = (t >= ta) & (t < ta + f)
+            if np.any(rise):
+                w[rise] = 0.5 - 0.5 * np.cos(np.pi * (t[rise] - ta) / f)
+            fall = (t > tb - f) & (t <= tb)
+            if np.any(fall):
+                w[fall] = 0.5 + 0.5 * np.cos(np.pi * (t[fall] - (tb - f)) / f)
+        total *= 1.0 + (10.0 ** (db / 20.0) - 1.0) * w
+    return (x * total[:, None]).astype(np.float32)
+
+
 # --------------------------------------------------------------------------
 # 母带（mastering）：轻量 glue 混响 + 立体声宽度
 # --------------------------------------------------------------------------

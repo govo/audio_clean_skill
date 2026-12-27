@@ -59,6 +59,8 @@ def rebuild(json_path: str) -> dict:
     p.dynamic_tone = [(x["start_sec"], x["end_sec"], list(x["gain_db"]))
                       for x in (dt.get("sections") or [])]
     p.tone_strength = dt.get("strength") or "auto"
+    p.vocal_comp = pd.get("vocal_comp")
+    p.vocal_level = pd.get("vocal_level")
     p.stems = {}
     for name, sp in (pd.get("stems") or {}).items():
         p.stems[name] = StemPlan(

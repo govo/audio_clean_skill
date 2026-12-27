@@ -34,6 +34,19 @@ VOCAL_COMP_PRESETS: Dict[str, Optional[dict]] = {
                    release_ms=100.0, knee_db=6.0, makeup_db=6.0),
 }
 
+# 人声轨自动电平均衡档位：按乐句电平做慢速增益骑行，只补/压整句电平差，
+# 与 vocal_comp（音节级压缩）叠加使用。target_db 参考 vocals 轨经 gain_db 后的
+# 句级电平（本工程实测活跃中位约 -21 dBFS）；静音低于 gate_db 时增益回 0dB。
+VOCAL_LEVEL_PRESETS: Dict[str, Optional[dict]] = {
+    "off": None,
+    "gentle": dict(target_db=-21.0, max_boost_db=6.0, max_cut_db=2.0,
+                   gate_db=-46.0, attack_ms=150.0, release_ms=700.0, smooth_ms=50.0),
+    "medium": dict(target_db=-19.5, max_boost_db=12.0, max_cut_db=3.0,
+                   gate_db=-46.0, attack_ms=120.0, release_ms=600.0, smooth_ms=40.0),
+    "strong": dict(target_db=-18.5, max_boost_db=15.0, max_cut_db=3.5,
+                   gate_db=-48.0, attack_ms=100.0, release_ms=500.0, smooth_ms=35.0),
+}
+
 
 @dataclass
 class StemPlan:
@@ -103,6 +116,10 @@ class ProcessPlan:
     vocal_reverb_wet_db: float = 0.0
     # 仅对人声轨单独施加的压缩（off/light/medium/strong 的具体参数，None = 不做）
     vocal_comp: Optional[dict] = None
+    # 仅对人声轨施加的乐句级电平均衡（off/gentle/medium/strong 的具体参数，None = 不做）
+    vocal_level: Optional[dict] = None
+    # 仅对人声轨施加的分段/字句级增益：[{start_sec, end_sec, gain_db, fade_ms}]
+    vocal_region_boosts: List[dict] = field(default_factory=list)
     stems: Dict[str, StemPlan] = field(default_factory=dict)
     rationale: List[str] = field(default_factory=list)
     warnings: List[str] = field(default_factory=list)
@@ -162,6 +179,8 @@ class ProcessPlan:
                 "vocal_reverb_wet_db": round(self.vocal_reverb_wet_db, 1),
             },
             "vocal_comp": self.vocal_comp,
+            "vocal_level": self.vocal_level,
+            "vocal_region_boosts": self.vocal_region_boosts,
             "master": {
                 "enabled": self.master_enable,
                 "comp": self.master_comp,
@@ -324,7 +343,10 @@ def build_plan(d: Diagnosis, profile: str = "band-live-video",
                destination: Optional[str] = None,
                vocal_boost_db: float = 0.0,
                vocal_reverb_wet_db: float = 0.0,
-               vocal_comp: str = "off") -> ProcessPlan:
+               vocal_comp: str = "off",
+               vocal_level: str = "off",
+               vocal_region_boosts: Optional[List[dict]] = None,
+               stem_region_boosts: Optional[List[dict]] = None) -> ProcessPlan:
     p = ProcessPlan()
     b = d.band_db
     base_denoise = denoise_override if denoise_override is not None else _denoise_from_snr(d)
@@ -649,6 +671,47 @@ def build_plan(d: Diagnosis, profile: str = "band-live-video",
             f"阈值 {comp['threshold_db']:.0f}dBFS、软膝 {comp['knee_db']:.0f}dB、"
             f"attack {comp['attack_ms']:.0f}ms / release {comp['release_ms']:.0f}ms、"
             f"makeup {comp['makeup_db']:+.1f}dB（收紧人声动态并抬响度，乐器轨不动）")
+
+    lvl = VOCAL_LEVEL_PRESETS.get(vocal_level)
+    if lvl is not None:
+        p.vocal_level = dict(lvl)
+        p.rationale.append(
+            f"人声单独电平均衡（{vocal_level}）：仅 vocals 轨按乐句电平做增益骑行，"
+            f"目标 {lvl['target_db']:.1f}dBFS、最多提 {lvl['max_boost_db']:+.0f}dB / "
+            f"压 {lvl['max_cut_db']:.1f}dB、跟踪 attack {lvl['attack_ms']:.0f}ms / "
+            f"release {lvl['release_ms']:.0f}ms（补齐开头偏小的整句电平，静音不抬底噪，乐器轨不动）")
+
+    # 人声/分轨局部（字句/乐句级）额外增益：用户点名某几个字/某一句还要更响。
+    # 人声一律在 6 分轨的 vocals 轨（分轨塌陷由分轨阶段质检拦截并自动回退，不在这里兜底）；
+    # 这里保留任意分轨入口（stem 缺省 vocals）只作进阶用途（如某段乐器独奏）。
+    merged: List[dict] = []
+    for r in (vocal_region_boosts or []):
+        merged.append({**r, "stem": r.get("stem", "vocals")})
+    for r in (stem_region_boosts or []):
+        merged.append(dict(r))
+    clean_by_stem: Dict[str, List[dict]] = {}
+    for r in merged:
+        stem = str(r.get("stem", "vocals"))
+        if stem not in p.stems:
+            p.warnings.append(f"局部提升指定的分轨 {stem} 不在本次混音分轨中，已忽略")
+            continue
+        a, b = float(r["start_sec"]), float(r["end_sec"])
+        g = float(r["gain_db"])
+        if b <= a or a < 0 or abs(g) < 1e-6:
+            continue
+        g = float(max(-12.0, min(12.0, g)))
+        clean_by_stem.setdefault(stem, []).append(
+            {"stem": stem, "start_sec": round(a, 3), "end_sec": round(b, 3),
+             "gain_db": round(g, 2), "fade_ms": float(r.get("fade_ms", 60.0))})
+    if clean_by_stem:
+        p.vocal_region_boosts = [r for rs in clean_by_stem.values() for r in rs]
+        for stem, rs in clean_by_stem.items():
+            seg_desc = "、".join(f"{r['start_sec']:.2f}–{r['end_sec']:.2f}s {r['gain_db']:+.1f}dB"
+                                 for r in rs)
+            who = "人声轨道" if stem == "vocals" else f"{stem} 轨（该段含人声/主奏）"
+            p.rationale.append(
+                f"局部提升：仅 {who} 在 {seg_desc} 额外线性增益"
+                f"（两端 raised-cosine 淡变防爆音，其余时段与其它轨完全不动）")
 
     return p
 

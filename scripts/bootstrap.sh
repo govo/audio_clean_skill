@@ -4,14 +4,14 @@
 # 可选环境变量：
 #   AUDIOCLEAN_VENV        安装位置（默认 ~/.workbuddy/toolenvs/audioclean）
 #   AUDIOCLEAN_PIP_INDEX   PyPI 镜像，例如 https://pypi.tuna.tsinghua.edu.cn/simple
-#   AUDIOCLEAN_MODEL       预热模型（默认 bs_6stem，BS-RoFormer 6 分轨）
+#   AUDIOCLEAN_MODEL       预热模型（默认 bs_6stem，用户指定的 BS-RoFormer 6 分轨）
 #   AUDIOCLEAN_MODEL_DIR   BS-RoFormer 权重缓存目录（默认 $VENV/models）
 #
 # 用法：bash scripts/bootstrap.sh [--extra]
 set -uo pipefail
 
 VENV="${AUDIOCLEAN_VENV:-$HOME/.workbuddy/toolenvs/audioclean}"
-MODEL="${AUDIOCLEAN_MODEL:-bs_6stem_fixed}"
+MODEL="${AUDIOCLEAN_MODEL:-bs_6stem}"
 INDEX_URL="${AUDIOCLEAN_PIP_INDEX:-}"
 WITH_EXTRA=0
 for arg in "$@"; do
@@ -70,7 +70,7 @@ fi
 step "预热模型 ${MODEL} （首次会下载权重）"
 "$PY" - "$MODEL" "$(dirname "$0")" <<'PYEOF'
 import os, sys
-model = sys.argv[1] if len(sys.argv) > 1 else "bs_6stem_fixed"
+model = sys.argv[1] if len(sys.argv) > 1 else "bs_6stem"
 sys.path.insert(0, os.path.abspath(os.path.join(sys.argv[2], "ac_core")))
 try:
     from bs_roformer import is_bs6_model, ensure_model, STEMS

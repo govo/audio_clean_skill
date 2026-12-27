@@ -59,7 +59,7 @@ import traceback
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from ac_core import master, media, pipeline, sections as sections_mod, stems_analysis
+from ac_core import master, media, pipeline, sections as sections_mod, separation, stems_analysis
 from ac_core.analyze import diagnose
 from ac_core.intent import (apply_tune, context_prompt, feedback_prompt, load_tune,
                             parse_context, parse_feedback)
@@ -79,6 +79,58 @@ PROFILES = {
 def _log(msg: str, quiet: bool = False):
     if not quiet:
         print(msg, flush=True)
+
+
+def _parse_vocal_region_boosts(specs) -> list:
+    """把 `--vocal-boost-region START-END:dB` 解析为分段提升列表。
+
+    形如 `63.15-65.95:4.0`（秒-秒:dB），可重复传多次；格式错误直接报错，不静默忽略。
+    """
+    out = []
+    for spec in (specs or []):
+        s = str(spec).strip().replace("，", ",")
+        try:
+            span, db_s = s.rsplit(":", 1)
+            a_s, b_s = span.replace("–", "-").split("-", 1)
+            a, b, g = float(a_s), float(b_s), float(db_s)
+        except ValueError:
+            raise media.MediaError(
+                f"--vocal-boost-region 格式应为 START-END:dB（秒），例如 63.15-65.95:4.0，收到：{spec!r}")
+        if a < 0 or b <= a:
+            raise media.MediaError(f"--vocal-boost-region 起止时间无效：{spec!r}（要求 0 ≤ 起 < 止）")
+        if abs(g) > 12:
+            raise media.MediaError(f"--vocal-boost-region 增益超出 ±12dB 范围：{spec!r}")
+        out.append({"start_sec": round(a, 3), "end_sec": round(b, 3), "gain_db": round(g, 2)})
+    return out
+
+
+def _parse_stem_region_boosts(specs) -> list:
+    """把 `--stem-boost-region STEM:START-END:dB` 解析为分轨局部提升列表。
+
+    形如 `other:13.40-15.45:8.0`（分轨名:起-止秒:dB），可重复传多次。
+    """
+    out = []
+    for spec in (specs or []):
+        s = str(spec).strip()
+        try:
+            stem, rest = s.split(":", 1)
+            stem = stem.strip()
+            span, db_s = rest.rsplit(":", 1)
+            a_s, b_s = span.replace("–", "-").split("-", 1)
+            a, b, g = float(a_s), float(b_s), float(db_s)
+        except ValueError:
+            raise media.MediaError(
+                "--stem-boost-region 格式应为 STEM:START-END:dB，例如 other:13.40-15.45:8.0，"
+                f"收到：{spec!r}")
+        if not stem:
+            raise media.MediaError(f"--stem-boost-region 缺少分轨名：{spec!r}")
+        if a < 0 or b <= a:
+            raise media.MediaError(f"--stem-boost-region 起止时间无效：{spec!r}（要求 0 ≤ 起 < 止）")
+        if abs(g) > 12:
+            raise media.MediaError(f"--stem-boost-region 增益超出 ±12dB 范围：{spec!r}")
+        out.append({"stem": stem, "start_sec": round(a, 3), "end_sec": round(b, 3),
+                    "gain_db": round(g, 2)})
+    return out
 
 
 def _out_path(src: str, out_root: str, in_root: str, ext: str,
@@ -154,66 +206,22 @@ def _dir_size(path: str) -> str:
     return f"{total:.1f}GB"
 
 
-def _persist_stems(stems: dict, stem_dir: str, src: str, args) -> dict:
-    """把分轨从临时目录转成正式产物：<stem_dir>/<声部>.wav + stems.json 清单。
-
-    之后所有阶段都读这份落盘文件，不再依赖临时目录——分轨重跑一次要几十分钟，
-    丢了就得从头再来。
-    """
-    os.makedirs(stem_dir, exist_ok=True)
-    saved: dict = {}
-    for name, p in stems.items():
-        dst = os.path.join(stem_dir, f"{name}.wav")
-        r = subprocess.run(["ffmpeg", "-v", "error", "-y", "-nostdin", "-i", p,
-                            "-c:a", "pcm_s24le", dst], capture_output=True, text=True)
-        if r.returncode != 0:
-            raise media.MediaError(f"保存分轨 {name} 失败：{r.stderr.strip()[:200]}")
-        saved[name] = dst
-    manifest = {
-        "source": os.path.abspath(src),
-        "source_name": os.path.basename(src),
-        "model": getattr(args, "model", None),
-        "two_stems": getattr(args, "two_stems", None),
-        "device": getattr(args, "device", "auto"),
-        "stems": saved,
-        "created": time.strftime("%Y-%m-%d %H:%M:%S"),
-        "note": "分轨是全程产物：换权重、重跑母带、做声明合成都直接复用本目录，不要删。",
-    }
-    try:
-        with open(os.path.join(stem_dir, STEM_MANIFEST), "w", encoding="utf-8") as fh:
-            json.dump(manifest, fh, ensure_ascii=False, indent=2)
-    except OSError as e:
-        _log(f"      ⚠ 分轨清单写入失败（分轨本身已保存）：{e}", getattr(args, "quiet", False))
-    return saved
+def _persist_stems(stems: dict, stem_dir: str, src: str, args, sep_info: dict | None = None) -> dict:
+    """把分轨落盘为 <stem_dir>/<声部>.wav + stems.json（细节在 ac_core/separation.py）。"""
+    return separation.persist_stems(
+        stems, stem_dir, src,
+        model=getattr(args, "model", separation.DEMUCS_MODEL),
+        two_stems=getattr(args, "two_stems", None),
+        device=getattr(args, "device", "auto"),
+        sep_info=sep_info)
 
 
 def _load_stems_manifest(stem_dir: str, src: str, args) -> dict:
-    """已有分轨能复用就复用。校验：清单存在、文件齐全、源文件与模型一致、时长对得上。"""
-    mf = os.path.join(stem_dir, STEM_MANIFEST)
-    if not os.path.isfile(mf):
-        return {}
-    try:
-        with open(mf, encoding="utf-8") as fh:
-            m = json.load(fh)
-    except (OSError, ValueError):
-        return {}
-    files = m.get("stems") or {}
-    if not files or not all(os.path.isfile(p) for p in files.values()):
-        return {}
-    if m.get("source_name") != os.path.basename(src):
-        return {}
-    if m.get("model") != getattr(args, "model", None):
-        return {}
-    if m.get("two_stems") != getattr(args, "two_stems", None):
-        return {}
-    try:
-        dur_src = media.probe(src).duration
-        dur_st = min(media.probe(p).duration for p in files.values())
-    except Exception:
-        return {}
-    if abs(dur_src - dur_st) > 0.25:
-        return {}
-    return files
+    """已有分轨能复用就复用（校验逻辑在 ac_core/separation.load_cached_stems）。"""
+    return separation.load_cached_stems(
+        stem_dir, src,
+        model=getattr(args, "model", separation.DEMUCS_MODEL),
+        two_stems=getattr(args, "two_stems", None))
 
 
 def _trash(path: str) -> bool:
@@ -340,7 +348,12 @@ def run_one(src: str, args, out_root: str, in_root: str, index: int, total: int)
                           destination=getattr(args, "destination", None),
                           vocal_boost_db=getattr(args, "vocal_boost", 0.0) or 0.0,
                           vocal_reverb_wet_db=getattr(args, "vocal_reverb", 0.0) or 0.0,
-                          vocal_comp=getattr(args, "vocal_comp", "off"))
+                          vocal_comp=getattr(args, "vocal_comp", "off"),
+                          vocal_level=getattr(args, "vocal_level", "off"),
+                          vocal_region_boosts=_parse_vocal_region_boosts(
+                              getattr(args, "vocal_boost_region", None)),
+                          stem_region_boosts=_parse_stem_region_boosts(
+                              getattr(args, "stem_boost_region", None)))
         if fb.unknowns and not quiet:
             _log(f"      ⚠ 有听感描述没听懂：{fb.unknowns}（已忽略，可用标准说法重述）", quiet)
 
@@ -422,13 +435,26 @@ def run_one(src: str, args, out_root: str, in_root: str, index: int, total: int)
                     _log(f"      复用已有分轨（跳过重分）：{stem_dir}/", quiet)
                 else:
                     try:
-                        raw_stems = pipeline.separate(src, os.path.join(tmp, "stems"),
+                        sep_out = os.path.join(tmp, "stems")
+                        raw_stems = pipeline.separate(src, sep_out,
                                                       model=args.model,
                                                       two_stems=args.two_stems,
                                                       device=args.device)
+                        sep_info = {}
+                        try:
+                            with open(os.path.join(sep_out, pipeline.SEPARATION_INFO_FILE),
+                                      encoding="utf-8") as fh:
+                                sep_info = json.load(fh)
+                        except (OSError, ValueError):
+                            sep_info = {}
+                        if sep_info.get("fallback"):
+                            _log(f"      ⚠ 分轨质检：{sep_info.get('requested_model')} 结果塌陷已作废，"
+                                 f"改用 {sep_info.get('model_used')} 6 分轨（质检通过）", quiet)
+                        elif sep_info.get("qc", {}).get("ok"):
+                            _log("      分轨质检通过（六轨完整、人声未塌陷）", quiet)
                         _log(f"      分轨完成：{', '.join(sorted(raw_stems))}", quiet)
                         # 分轨是全程产物：立刻落盘，之后所有阶段都读这份文件
-                        stems = _persist_stems(raw_stems, stem_dir, src, args)
+                        stems = _persist_stems(raw_stems, stem_dir, src, args, sep_info=sep_info)
                         _log(f"      分轨已保存：{stem_dir}/（含 {STEM_MANIFEST}）", quiet)
                     except media.MediaError as e:
                         degraded.append(f"分轨失败，已降级为整体处理：{e}")
@@ -466,7 +492,12 @@ def run_one(src: str, args, out_root: str, in_root: str, index: int, total: int)
                                   destination=getattr(args, "destination", None),
                                   vocal_boost_db=getattr(args, "vocal_boost", 0.0) or 0.0,
                                   vocal_reverb_wet_db=getattr(args, "vocal_reverb", 0.0) or 0.0,
-                                  vocal_comp=getattr(args, "vocal_comp", "off"))
+                                  vocal_comp=getattr(args, "vocal_comp", "off"),
+                                  vocal_level=getattr(args, "vocal_level", "off"),
+                                  vocal_region_boosts=_parse_vocal_region_boosts(
+                                      getattr(args, "vocal_boost_region", None)),
+                                  stem_region_boosts=_parse_stem_region_boosts(
+                                      getattr(args, "stem_boost_region", None)))
                 _log_stem_table(profiles, plan, quiet)
                 if _mend is not None:
                     _log(f"      结构：乐器活跃 {_mstart:.2f}–{_mend:.2f}s / 总长 {diag.duration:.2f}s"
@@ -629,6 +660,9 @@ def run_one(src: str, args, out_root: str, in_root: str, index: int, total: int)
                 "vocal_boost": getattr(args, "vocal_boost", 0.0),
                 "vocal_reverb": getattr(args, "vocal_reverb", 0.0),
                 "vocal_comp": getattr(args, "vocal_comp", "off"),
+                "vocal_level": getattr(args, "vocal_level", "off"),
+                "vocal_boost_region": list(getattr(args, "vocal_boost_region", []) or []),
+                "stem_boost_region": list(getattr(args, "stem_boost_region", []) or []),
                 "audio_only": audio_only,
                 "context": getattr(args, "context", "") or "",
                 "mute_scope": args.mute_scope,
@@ -1145,7 +1179,7 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--stems", default="auto", choices=["auto", "force", "off"],
                    help="分轨策略：auto 自动判断 / force 强制 / off 关闭")
     r.add_argument("--model", default=pipeline.DEMUCS_MODEL,
-                   help="分轨模型：bs_6stem_fixed(BS-RoFormer，默认，精度更高) / bs_6stem(旧版) / "
+                   help="分轨模型：bs_6stem(BS-RoFormer，默认，用户指定权重) / bs_6stem_fixed / "
                         "htdemucs_6s / htdemucs / htdemucs_ft / mdx_extra")
     r.add_argument("--two-stems", help="仅分两轨，如 vocals（用于只想去人声/只留伴奏）")
     r.add_argument("--extract", help="额外关注的声部，逗号分隔，如 guitar,piano")
@@ -1165,6 +1199,15 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--vocal-comp", default="off", choices=["off", "light", "medium", "strong"],
                    help="人声轨单独动态压缩档位（只动 vocals 轨，乐器动态不动）："
                         "off 不做 / light 2:1 / medium 3:1 / strong 4:1；带 makeup 抬响度")
+    r.add_argument("--vocal-level", default="off", choices=["off", "gentle", "medium", "strong"],
+                   help="人声轨乐句级自动电平均衡（只动 vocals 轨）：按乐句把忽大忽小/开头偏小"
+                        "的人声拉齐到同一目标电平后再进压缩；静音不抬底噪")
+    r.add_argument("--vocal-boost-region", action="append", default=[], metavar="START-END:dB",
+                   help="人声轨局部提升（可重复）：只对 vocals 轨指定时间段额外线性增益，"
+                        "如 63.15-65.95:4.0 表示该段人声 +4dB（两端 60ms 淡变，其余不动）")
+    r.add_argument("--stem-boost-region", action="append", default=[], metavar="STEM:START-END:dB",
+                   help="指定分轨的局部提升（可重复）：如 other:13.40-15.45:8.0 表示 other 轨"
+                        "该段 +8dB（30–200Hz 等其它时段不动）；用于人声被分到 other 轨的开头句")
     r.add_argument("--vocal-reverb", type=float, default=0.0,
                    help="人声轨单独混响湿声 dB（如 -14，0 表示不加；只作用于 vocals 轨）")
     r.add_argument("--audio-only", action="store_true",

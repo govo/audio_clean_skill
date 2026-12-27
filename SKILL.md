@@ -278,6 +278,21 @@ python3 scripts/audioclean.py master <源目录>/<名>_premaster.wav --lufs -16 
 python3 scripts/audioclean.py master <源目录>/<名>_premaster.wav --video 原视频.mp4   # 仅在试听确认后：母带直接落在最终 mp4
 ```
 
+### 分轨质检（脚本内置，必过）
+
+6 分轨结果在落盘 / 复用前，脚本会自动做质检（`scripts/ac_core/stems_qc.py`，按 1s 块）：
+
+- **塌陷判定**：某段连续 ≥8 秒 `vocals` 轨近似静音（<-65 dBFS）且 `other` 占六轨之和的能量 >99%
+  （`other` ≈ 整段混音）→ 模型把整段人声+伴奏整块并进了 `other`（错误分轨）。
+- **处理**：该次分轨**直接作废**（坏产物不留在输出目录、不写质检通过记录）并报错；
+  默认保持用户指定模型 `bs_6stem`，**不静默换模型**（避免不同模型导致分轨口径差异）；
+  确实需要换模型时用 `--fallback-model <模型>` 显式指定并复检。
+- **缓存复用**：`<源名>_stems/stems.json` 必须带 `separation_qc.ok = true` 才复用；没有质检记录的旧
+  分轨目录一律视为不可信，自动重新分轨（`--re-separate` 仍可强制重分）。
+- **排查口诀**：人声「前面怎么加都不响」先看 `stems.json` 的 `separation_qc` 与 `model_used`。
+  人声一律在 `vocals` 轨；分轨分错属于分轨阶段的问题，`--re-separate` 重分，
+  不要拿 `--stem-boost-region` 去给 `other` 里的「人声」加增益——那是在给整段伴奏加增益。
+
 ---
 
 ## 分支 B：多素材整理（剪辑素材整理）
@@ -372,7 +387,7 @@ python3 scripts/multisource_master.py stems --work "<素材目录>/_master" <素
 python3 scripts/multisource_master.py select --work "<素材目录>/_master"
 ```
 
-- 用 `bs_6stem_fixed`（BS-RoFormer 6 分轨，精度高于 `htdemucs_6s`）对每个源做 6 分轨（drums / bass / other / vocals / guitar / piano）。
+- 用 `bs_6stem`（BS-RoFormer 6 分轨，用户指定权重，精度高于 `htdemucs_6s`）对每个源做 6 分轨（drums / bass / other / vocals / guitar / piano）。
 - 逐声部按 `0.55×活跃电平 + 0.45×SNR − 削波惩罚` 打分，选最优来源，产出 `selection.json`。
 - **不做盲目平均**：同源不同机位存在亚毫秒时差，平均会梳状滤波；逐轨硬选最稳。
 - 若某轨 measured 与听感不符（例如想要竖屏的鼓底鼓），用 `--map drums=02_vertical` 手工覆写。
@@ -466,7 +481,7 @@ python3 scripts/stem_assign.py run \
 - 混合后超 0dBFS 只做**线性缩放**（绝不硬削波：削波失真母带修不回来）；
 - 28Hz 高通（**修复**）+ 微宽（**混音**）→ 统一母带（`ac_core/master.py`：母线压缩 → 线性增益定响度 →
   过采样真峰值限幅；默认 -14 LUFS / -1.5 dBTP）；母带未达标会拒绝交付（产物改名 `.rejected`）；
-- 声明了「底稿」且缺声部时，用 `bs_6stem_fixed` 从底稿分轨补齐；**分轨环境缺失就明确告知没补齐哪些声部**，
+- 声明了「底稿」且缺声部时，用 `bs_6stem` 从底稿分轨补齐；**分轨环境缺失就明确告知没补齐哪些声部**，
   不假装成功（安装：`python3 scripts/audioclean.py bootstrap`）。
 
 ### 第 E4 步：验收与人话交付
@@ -601,10 +616,31 @@ python3 scripts/audioclean.py run 素材.mp4 --vocal-boost 2.5 --vocal-reverb -1
 python3 scripts/audioclean.py run 素材.mp4 --audio-only --stems force \
   --vocal-comp medium --vocal-boost 3
 
+# 人声整句电平不齐（如开头第一句特别小声）：乐句级自动电平均衡 + 压缩 + 提响度
+python3 scripts/audioclean.py run 素材.mp4 --audio-only --stems force \
+  --vocal-level medium --vocal-comp medium --vocal-boost 3
+
+# 人声局部（某几个字/某一句）还要更响：在整体链路之上只给该时段额外线性增益
+# 格式 START-END:dB（秒），可重复传多次；两端 60ms 淡变，其余时段与乐器轨不动
+python3 scripts/audioclean.py run 素材.mp4 --audio-only --stems force \
+  --vocal-level medium --vocal-comp medium --vocal-boost 3 \
+  --vocal-boost-region 63.15-65.95:4.0
+
+# 其它分轨的局部提升（进阶用；人声一律在 vocals 轨，不会被分到 other）
+# STEM:START-END:dB，如给 guitar 轨某段独奏额外 +2dB（其它轨/其它时段不动）
+python3 scripts/audioclean.py run 素材.mp4 --audio-only --stems force \
+  --stem-boost-region guitar:63.15-65.95:2.0
+
 # 强制 6 分轨 + 点名声部（分轨自动落盘到 <源名>_stems/，第二次跑自动复用）
 python3 scripts/audioclean.py run ./素材 --stems force --extract guitar,piano
 
-# 分轨产物位置 / 强制重分
+# 只做六分轨（不清理）：独立入口 scripts/separate.py，与清理流程共用同一套分轨+质检
+# 默认落 <素材目录>/<名>_stems/（含 stems.json + separation.json）；已过质检的缓存自动复用
+python3 scripts/separate.py 素材.mp4 --out-dir 素材_stems --device mps        # GPU 加速（mps/cuda）
+python3 scripts/separate.py 素材.mp4 --re-separate --device mps               # 忽略缓存强制重分
+# 注意：分轨/质检 与 清理 是分开的模块（ac_core/separation.py + stems_qc.py / pipeline.py）
+
+# 分轨产物位置 / 强制重分（清理流程里改名参数）
 python3 scripts/audioclean.py run 素材.mp4 --stems force --stems-dir <目录>   # 指定分轨目录
 python3 scripts/audioclean.py run 素材.mp4 --stems force --re-separate         # 忽略已有分轨，重分一次
 
@@ -716,6 +752,8 @@ python3 scripts/video_lyrics.py build <视频> --title "歌名" --artist "原唱
 | 纯器乐 / FREE JAM / 没有演唱 | `--mute-scope none`（禁止把乐器误当人声压掉），低 SNR 时配 `--stems-weight 0.6` 保留更多原混合；单声道异常时改用 `--stems off` |
 | 人声要突出一点 | `--vocal-boost 2.5`（只提 vocals 轨，乐器不动） |
 | 人声忽大忽小、要压住并提响度 | `--vocal-comp medium --vocal-boost 3`（仅 vocals 轨 3:1 压缩 + makeup 抬响度，乐器动态不动；档位 off/light/medium/strong） |
+| 人声整句忽大忽小 / 开头一段明显小声，要整体平衡 | `--vocal-level medium`（仅 vocals 轨按乐句电平做慢速增益骑行：补小声句最多 +12dB、压过响句最多 −3dB，静音不抬底噪，再接 `--vocal-comp medium`；档位 off/gentle/medium/strong） |
+| 人声某个字/某一句还要更响（如开头三个字） | `--vocal-boost-region 63.15-65.95:4`（START-END:dB，仅 vocals 轨该时段额外线性增益，两端 60ms 淡变，可重复传多段）；配合 `--vocal-level medium --vocal-comp medium` 使用 |
 | 只给人声加一点混响 | `--vocal-reverb -15`（湿声 dB，只作用 vocals 轨，不糊乐器与底噪） |
 | 先试听音频再合成视频（视频必走，音频无需） | 第一步 `run` 默认只出 `<原名>_clean.wav`（`--audio-only` 可省略）；用户确认后第二步 `audioclean.py mux <原视频> <确认的_clean.wav> --out <输出目录>` 原样贴回画面 |
 | 只要"一点点"嗡嗡声/只削轻微 | 原话带上「一点点 / 稍微」——引擎会把强度降到 0.42 倍 |
@@ -904,7 +942,7 @@ python3 scripts/video_lyrics.py build <视频> --title "歌名" --artist "原唱
 | 层级 | 能力 | 依赖 |
 |---|---|---|
 | Tier 0 | 去 hum/drone/hiss、EQ、动态 EQ、响度、视频回封（**做不了"只去人声"**，也不整段静音） | ffmpeg + numpy/scipy（开箱可用） |
-| Tier 1 | 6 分轨（drums/bass/other/vocals/guitar/piano）+ 逐轨修复 + 重混 | audio-separator + BS-RoFormer `bs_6stem_fixed`（`bootstrap` 一键装；`htdemucs_6s` 可回退） |
+| Tier 1 | 6 分轨（drums/bass/other/vocals/guitar/piano）+ 逐轨修复 + 重混 | BS-RoFormer `bs_6stem`（`bs6_legacy` 原生推理，`bootstrap` 一键装；`htdemucs_6s` 需显式回退） |
 | Tier 2 | 额外乐器模型（UVR/MDX） | `bootstrap --extra`（audio-separator） |
 
 任一层失败自动回退上一层，并在 report 的「局限与风险提示」里写明未做到什么、为什么。

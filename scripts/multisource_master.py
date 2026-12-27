@@ -40,7 +40,7 @@ from ac_core import media                 # noqa: E402
 SR_STEM = 44100
 STEMS = ("drums", "bass", "other", "vocals", "guitar", "piano")
 TOOLENV = Path.home() / ".workbuddy/toolenvs/audioclean/.venv/bin"
-STEM_MODEL = os.environ.get("AUDIOCLEAN_STEM_MODEL", "bs_6stem_fixed")
+STEM_MODEL = os.environ.get("AUDIOCLEAN_STEM_MODEL", "bs_6stem")
 BS6_CLI = Path(__file__).resolve().parent / "ac_core" / "bs_roformer.py"
 
 

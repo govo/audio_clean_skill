@@ -101,7 +101,11 @@ python3 scripts/audioclean.py run 现场.mp4 --stems force
 | 去环境嗡声 | 工频哼声（50/60Hz 及谐波）自适应陷波、空调/变压器低频 drone、宽带嘶声 |
 | 频段平衡 | 按乐队频段布局做宽 Q 修正；减法优先，衰减优先于提升 |
 | 分轨逐轨修复 | 6 分轨（鼓/贝斯/人声/吉他/钢琴/其他）→ 各自针对性处理 → 重混 |
+| 分轨质检 | 六分轨落盘/复用前自动质检（`ac_core/stems_qc.py`）：某段 ≥8s `vocals`≈静音且 `other` 占混音 >99% 判塌陷 → 作废并报错，默认不静默换模型（`--fallback-model` 可显式指定回退）；`stems.json` 无质检通过记录的分轨缓存不复用 |
 | 人声单独压缩与提响度 | `--vocal-comp light/medium/strong` 仅对 vocals 轨做 2:1/3:1/4:1 动态压缩 + makeup，`--vocal-boost` 额外抬人声电平；乐器动态不动 |
+| 人声乐句电平均衡 | `--vocal-level gentle/medium/strong` 仅对 vocals 轨做句级自动增益骑行（慢包络跟踪乐句电平，补开头/轻声句、压过响句，静音不抬底噪），先于压缩执行 |
+| 人声局部提升 | `--vocal-boost-region START-END:dB`（可重复）仅对 vocals 轨指定时间段额外线性增益（两端淡变，其余时段与乐器不动），用于点名某几个字/某一句再大声些 |
+| 分轨局部提升 | `--stem-boost-region STEM:START-END:dB`（可重复）对指定分轨某时段额外线性增益（进阶用，如某段吉他独奏） |
 | 非演奏段静音 | 开场说话、调试、走动 → 静音但**保留时长**，不裁切 |
 | 段落动态 | 按 1 秒步长扫全程切成段落，每段按自身偏离做 ±2.5dB 内的时变均衡（副歌/主歌不同处理） |
 | 用户听感 | 直接吃口语描述（闷/轰/刺/糊/听不清），转换成处理动作 |
@@ -127,8 +131,12 @@ scripts/
   multisource_master.py         # 主线 C CLI（analyze / stems / select / master / run）
   stem_assign.py                # 主线 E CLI（guide / template / parse / run / self-test）
   video_lyrics.py               # 主线 D CLI（build / fetch / self-test）
+  separate.py                   # 六分轨独立 CLI（只分轨不清理：GPU 加速 + 质检 + 显式回退）
   bootstrap.sh                  # 分轨环境安装（BS-RoFormer + demucs + torch + 模型预热）
   ac_core/
+    bs6_legacy.py               # bs_6stem 旧版 BSRoformer 原生推理（use_shared_bias + ZFTurbo 重叠相加）
+    separation.py               # 六分轨：后端选择 / GPU / 质检 / stems.json 落盘与缓存复用
+    stems_qc.py                 # 六分轨质检（塌陷判定：vocals≈静音且 other≈整段混音）
     media.py                    # 探测、流式解码、等长编码、视频回封、长度/速度校验
     dsp.py                      # 滤波器、谱门限降噪、动态 EQ、LUFS、VAD、音阶判定
     analyze.py                  # 诊断（hum/窄峰/噪底/结构/问题清单）
@@ -226,7 +234,7 @@ python3 scripts/video_lyrics.py build <视频> --lyrics <歌词文件>
 ## 依赖
 
 - **必需**：`ffmpeg` / `ffprobe`、Python 3.10+、`numpy`、`scipy`
-- **分轨可选**：`audio-separator`（BS-RoFormer `bs_6stem_fixed` 六分轨，默认，精度高于 `htdemucs_6s`）+ `demucs` 回退（`bootstrap` 自动安装，首次下载模型约 1–2GB）
+- **分轨可选**：BS-RoFormer `bs_6stem`（`bs_6stem.ckpt` + `bs_6stem_config.yaml`，默认，原生推理）+ `audio-separator`/`demucs` 可选（`bootstrap` 自动安装，首次下载模型约 1–2GB）
 - **额外乐器模型可选**：`audio-separator`（`bootstrap --extra`）
 - **歌词识别兜底可选**：`mlx-whisper`（`~/.workbuddy/toolenvs/lyrics/.venv`，默认模型 `whisper-large-v3-turbo` 约 1.6GB）
 

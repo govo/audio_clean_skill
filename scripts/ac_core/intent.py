@@ -291,8 +291,9 @@ _RULES = [
      "flag_dereverb", 1.0, "用户反馈“混响重/空” → 启用去混响（尽力而为，Tier 2 效果更好）"),
 
     # ---- 分轨 / 声部 ----
-    (r"人声.{0,4}(小|听不清|不清楚|被盖|不明显)|主唱.{0,4}(小|听不清|不清楚|被盖)|唱.{0,3}听不清|vocal",
-     "stem:vocals", 1.8, "用户反馈“人声听不清” → 人声分轨提升 + 中频让位"),
+    (r"人声[^，,。；;]{0,12}?(?:小|偏低|偏小|弱|听不清|不清楚|听不见|被盖|不明显"
+     r"|音量[^，,。；;]{0,3}(?:小|低|弱))|主唱.{0,4}(?:小|听不清|不清楚|被盖)|唱.{0,3}听不清|vocal",
+     "stem:vocals", 1.8, "用户反馈“人声偏小/听不清” → 人声分轨提升 + 中频让位（不改整体交付响度）"),
     (r"鼓.{0,4}(小|弱|不实|听不清|没力|不清楚)|kick|snare|鼓点.{0,3}不清",
      "stem:drums", 1.5, "用户反馈“鼓弱/不实” → 鼓分轨提升并收紧低频"),
     (r"贝斯|bass.{0,6}(小|听不清|糊|不清楚)|低音.{0,3}(听不清|不清楚)",
@@ -346,6 +347,18 @@ def _scale(term_text: str) -> float:
     return s
 
 
+_VOCAL_CLAUSE = re.compile(r"人声|主唱|歌声|演唱|唱|和声|vocal")
+_CLAUSE_SEP = "，,。；;\n"
+
+
+def _clause_at(text: str, pos: int) -> str:
+    """取 pos 所在的分句（按中英文标点切），用于判断这个词说的是"谁"。"""
+    left = max(text.rfind(ch, 0, pos) for ch in _CLAUSE_SEP)
+    rights = [i for i in (text.find(ch, pos) for ch in _CLAUSE_SEP) if i != -1]
+    right = min(rights) if rights else len(text)
+    return text[left + 1:right]
+
+
 def parse_feedback(text: str) -> FeedbackIntent:
     it = FeedbackIntent(text=text or "")
     if not text or not text.strip():
@@ -363,6 +376,10 @@ def parse_feedback(text: str) -> FeedbackIntent:
     for pat, dim, val, note in _RULES:
         m = re.search(pat, low, flags=re.IGNORECASE)
         if not m:
+            continue
+        # 「人声开头音量太小」说的是声部平衡，不是整体交付响度：
+        # 这句里的 音量小 不能把整首歌的目标响度一起抬高（交给 vocals 规则处理）。
+        if dim == "loudness" and _VOCAL_CLAUSE.search(_clause_at(low, m.start())):
             continue
         hit_any = True
         scale = _scale(text)

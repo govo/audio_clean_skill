@@ -2,10 +2,9 @@
 
 模型来源：
     https://huggingface.co/noblebarkrr/mvsepless_resources/tree/main/bs_roformer
-    - bs_6stem.ckpt + bs_6stem_config.yaml（默认，用户指定）
-    - bs_6stem_fixed.ckpt + bs_6stem_fixed_config.yaml（可选，更大）
+    - bs_6stem.ckpt + bs_6stem_config.yaml（默认，用户指定，由 bs6_legacy 原生推理）
+    - bs_6stem_fixed.ckpt + bs_6stem_fixed_config.yaml（可选，audio-separator 推理）
 
-通过本机已安装的 audio-separator (MDXCSeparator / RoformerLoader) 推理，
 输出与 demucs 完全兼容的目录结构与文件名，主管线无需改动分轨消费逻辑：
     <out_dir>/<model>/<track>/<stem>.wav
 声部：bass / drums / other / vocals / guitar / piano
@@ -22,11 +21,7 @@ from typing import Callable, Dict, Optional, Tuple
 
 import numpy as np
 
-# 默认使用同仓库的完整修复版：用户给的 bs_6stem_config.yaml 是精简配置，
-# 对应的 bs_6stem.ckpt 为旧版 BSRoformer（use_shared_bias / float16），
-# 与 audio-separator>=0.49 的新版 BSRoformer 权重结构不兼容；
-# bs_6stem_fixed 为同架构 6 声部修复版，完整配置且原生兼容，精度更高。
-DEFAULT_MODEL = "bs_6stem_fixed"
+DEFAULT_MODEL = "bs_6stem"
 STEMS = ["bass", "drums", "other", "vocals", "guitar", "piano"]
 
 # model name -> (checkpoint, yaml config)
@@ -90,9 +85,6 @@ def ensure_model(model: str = DEFAULT_MODEL,
     """确保 ckpt 与 yaml 已就位，返回 (ckpt_path, yaml_path)。"""
     if model not in MODEL_VARIANTS:
         raise ValueError(f"未知 BS-RoFormer 模型：{model}（可选：{', '.join(MODEL_VARIANTS)}）")
-    if model == "bs_6stem" and progress:
-        progress("注意：bs_6stem.ckpt 为旧版权重（use_shared_bias），与新版 audio-separator 不兼容；"
-                 "建议使用默认 bs_6stem_fixed")
     ckpt, yaml = MODEL_VARIANTS[model]
     base = model_dir()
     ckpt_path = os.path.join(base, ckpt)
@@ -195,6 +187,14 @@ def separate(src: str, out_dir: str, model: str = DEFAULT_MODEL,
 
     out_dir 建议建在原素材所在盘（避免占系统盘）。
     """
+    if model == "bs_6stem":
+        if __package__:
+            from . import bs6_legacy
+        else:
+            import bs6_legacy
+        return bs6_legacy.separate(src, out_dir, model_name=model, two_stems=two_stems,
+                                   device=device, progress=progress)
+
     import soundfile as sf
 
     if not backend_available():

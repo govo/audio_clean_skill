@@ -117,7 +117,7 @@ def _fill_from_reference(work: Path, reference: str, missing: list[str]) -> dict
     """从完整混音底稿用 BS-RoFormer 6-stem 分轨补齐未声明声部；不可用时明确报错。"""
     py = _tool_python()
     stem_root = work / "ref_stems"
-    model = os.environ.get("AUDIOCLEAN_STEM_MODEL", "bs_6stem_fixed")
+    model = os.environ.get("AUDIOCLEAN_STEM_MODEL", "bs_6stem")
     if model.startswith("bs_6stem"):
         cli = Path(__file__).resolve().parent / "ac_core" / "bs_roformer.py"
         cmd = [py, str(cli), reference, str(stem_root), "--model", model, "--device", "auto"]
