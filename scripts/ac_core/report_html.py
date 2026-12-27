@@ -28,14 +28,40 @@ Markdown 报告只能"看"。看完之后用户想改一点点（"还是有点�
 约束
 ----
 单文件、无外链、无 CDN —— 必须能在 file:// 下双击打开（现场电脑常常没网）。
+报告图片同样离线生成：匿名摘要 + 重点改动优先 + 右下角 Skill 二维码 + 底部仓库链接。
 """
 
 from __future__ import annotations
 
+import base64 as _base64
 import html as _html
+import io as _io
 import json
 import os
+from functools import lru_cache
 from typing import Dict, List, Optional
+
+# Skill 公开仓库与二维码（报告图片左下角放仓库链接、右下角放二维码）
+SKILL_REPO = "https://github.com/govo/audio_clean_skill"
+
+
+@lru_cache(maxsize=1)
+def skill_qr_data_uri() -> str:
+    """生成仓库二维码 PNG 的 data URI；离线内嵌，缺库时返回空串（不阻断报告）。"""
+    try:
+        import qrcode
+        from PIL import Image
+        qr = qrcode.QRCode(error_correction=qrcode.constants.ERROR_CORRECT_M,
+                           box_size=8, border=2)
+        qr.add_data(SKILL_REPO)
+        qr.make(fit=True)
+        im = qr.make_image(fill_color="#16181d", back_color="white").convert("RGB")
+        im = im.resize((240, 240), Image.Resampling.NEAREST)
+        buf = _io.BytesIO()
+        im.save(buf, format="PNG", optimize=True)
+        return "data:image/png;base64," + _base64.b64encode(buf.getvalue()).decode("ascii")
+    except Exception:
+        return ""
 
 # --------------------------------------------------------------------------
 # 频段定义（与 analyze 的 band_db 键一一对应）
@@ -866,6 +892,9 @@ def render_html(ctx: dict, html_path: str) -> str:
         "{{RATIONALE}}": rationale,
         "{{RISK}}": _risk_html(p),
         "{{ISSUES}}": issues,
+        "{{SKILL_REPO}}": SKILL_REPO,
+        "{{QR_DATA_URI}}": skill_qr_data_uri(),
+        "{{QR_DISPLAY}}": "block" if skill_qr_data_uri() else "none",
         "{{DATA_JSON}}": json.dumps(p, ensure_ascii=False),
     }
     out = load_template()

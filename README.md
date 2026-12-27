@@ -47,7 +47,7 @@ python3 scripts/audioclean.py run 现场.mp4 --audio-only \
 # 3. 试听确认 _clean.wav 合格后，再把这条音频原样贴回画面（画面 copy，不重算）
 python3 scripts/audioclean.py mux 现场.mp4 现场_clean.wav
 
-# 4. 看报告（HTML 是主报告：图 + 可调参 + 一键生成下一步指令）
+# 4. 看报告（HTML 是主报告：图 + 可调参 + 一键生成下一步指令 + 一键生成匿名报告图片）
 open 现场_clean.report.html
 ```
 
@@ -65,6 +65,10 @@ open 现场_clean.report.html
 
 临时文件默认建在素材所在目录下的 `<源名>_work/`；指定 `--out` / `--work` 时，
 也在指定目录下按素材名另建 `<源名>_work/`（保留输入目录相对结构），不会把中间文件平铺到指定目录。
+
+报告右上角可点「生成报告图片」，产出**单页一张**适合手机查看的垂直长图匿名 PNG：结论、分轨各处理、
+总线处理（EQ 曲线）、频段变化（合并大组）、段落动态处理（热力图 + 时间轴）、局限；
+不含本地路径与自述内容，底部带 Skill 仓库链接，右下角带仓库二维码。
 
 ```bash
 python3 scripts/audioclean.py clean <目录>            # 只列清单（预演）
