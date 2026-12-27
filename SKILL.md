@@ -13,6 +13,22 @@ description: 五条主线：①「音频清理」——清理乐队现场录音/
 > 降级或没做到的事如实说明。完整话术、选择题、填空模板与错误提示见
 > `references/onboarding.md`，可打印 `python3 scripts/audioclean.py guide` 给用户看。
 
+> ### 两条不可违反的硬规则（视频素材）
+>
+> 1. **禁止改变播放速度**：清理/Master/回封全程只改音色、响度与噪声，绝不拉伸或压缩时间轴。
+>    严禁使用 `atempo` / `asetrate` / `rubberband` / 变速重采样；裸流必须严格按渲染阶段
+>    返回的 `(采样率, 交错声道数)` 读取（常见坑：单声道源走 6 分轨后裸流变立体声，
+>    若仍按 1 声道读会把左右交错采样错当单声道，音频直接慢一倍）。
+>    引擎在 `pipeline.finalize()` 做帧数契约 + `media.speed_check()` 包络相关性校验，
+>    不通过即拒绝交付；报告里「速度 ✅ 不变」必须为通过状态。
+> 2. **先音频、后视频**：视频素材在 `run` 阶段**一律只输出 `<原名>_clean.wav`**
+>    （`--audio-only` 已默认开启，显式写上也兼容），交用户试听确认；用户点头后才用
+>    `python3 scripts/audioclean.py mux <原视频> <确认的_clean.wav> --out <输出目录>`
+>    把已确认的 WAV 原样贴回画面（`copy`），或 `master <定稿> --video <原视频>` 直接封装。
+>    **不可能跳过音频确认直接输出视频**：`run` 对视频输入强制走音频阶段（`--mux-video` 已停用），
+>    `mux` / `master --video` 也会核对第一阶段已产出的 `_clean.wav`。
+>    **纯音频输入不需要这一步流程**，直接产出成品即可。
+
 | | 主线 A：音频清理（下文主体） | 主线 B：多素材整理（[分支 B](#分支-b多素材整理剪辑素材整理)） | 主线 C：多源择优合成（[分支 C](#分支-c多源音频择优合成--master)） | 主线 E：指定声部合成（[分支 E](#分支-e指定声部合成声明式)） | 主线 D：视频歌词生成（[分支 D](#分支-d视频歌词生成)） |
 |---|---|---|---|---|---|
 | 场景 | 单条素材声音不好听 | 多个机位 + 多条录音混在一起，要做视频剪辑 | 已对齐的同源多份音频，要一条更好听的成品 | 多段录音，用户指定哪段归哪个声部 | 要给视频配歌词/字幕 |
@@ -33,7 +49,8 @@ description: 五条主线：①「音频清理」——清理乐队现场录音/
 >
 > 主线 C 核心立场：这是 **多源择优**，不是把几条音轨糊在一起。先量出各源的响度、动态、
 > 削波、频段与立体声，再决定「只取最好的一条」还是「6 分轨逐声部各取最优重组」；
-> 合成后必须 Master 并用 ffmpeg 两遍 loudnorm 定响度，同时给 A/B 对比版让用户听。
+> 合成后必须走统一母带（`ac_core/master.py`：母线压缩 + 线性增益定响度 + 过采样真峰值限幅），
+> 同时给 A/B 对比版让用户听；母带未达标一律拒绝交付。
 >
 > 主线 D 核心立场：**真歌词优先于机器识别**。实测 Whisper 会把「鼓点」听成「古典」，
 > 所以只要能搜到同步歌词就绝不用识别全文顶替；识别只用来「确认这是哪首歌」或最后兜底。
@@ -87,20 +104,38 @@ description: 五条主线：①「音频清理」——清理乐队现场录音/
 
 ## 工作流（严格按顺序）
 
-### 第 0 步：先问听感 + 录制背景（最重要，别跳）
+### 第 0 步：先问听感 + 录制背景 + 发到哪里 + 要不要 Master（最重要，别跳）
 
 **先确认主线**（用户不熟悉术语时，用 `python3 scripts/audioclean.py guide` 的 5 道选择题；
 若用户要「指定哪段录音当哪个声部」，直接跳到[分支 E](#分支-e指定声部合成声明式)）。
 开工先一句话交底：做什么、产出什么类型、会动哪些文件；完整话术见 `references/onboarding.md`。
 
-**在跑任何命令之前，先问用户 1–3 个问题**，用大白话、一次问完，答不上来就跳过，绝不追问：
+**在跑任何命令之前，先问用户下面几件事**，用大白话、一次问完，答不上来就跳过，绝不追问：
 
 1. 「最困扰你的是哪种感觉？」——闷/糊、轰隆隆、刺耳、嘶声、底噪、人声听不清、鼓不实、声音发远、没层次
 2. 「有没有必须去掉的内容？」——开场说话、调试声、掌声、某段闲聊
-3. 「这条素材拿来做什么？」——教学复盘 / 直接发布 / 存档（决定目标响度）
+3. **「这条要发到哪里？」**——社交媒体（抖音/视频号/B站/小红书/YouTube）/ 教学复盘 / 存档 / 自己听
+4. **「最后要不要做母带 Master（统一响度、提响度）？」**——**默认做**；只有用户说
+   「不用，只清理 / 不要 Master / 别提响度」时才不做
 
-把用户原话**原样**传进 `--feedback`，不要自己翻译成术语。
-用户说「你看着办」就直接自动模式，不要追问。
+把用户原话**原样**传进 `--feedback`，不要自己翻译成术语；
+去向传进 `--destination`（`social` / `teaching` / `archive` / `personal`），
+Master 传进 `--master on`（默认）或 `--master off`（只清理，不提响度）。
+用户说「你看着办」就直接自动模式（按 `social + --master on`），不要追问。
+
+> **Master 硬规则**：Master = 清理之后的**母带处理**，只动整体：
+> **母线压缩 + 响度定标 + 真峰值限幅**，而且三者都落在**最终交付文件**上。
+> 默认开启（发社交媒体必然做，目标 -14 LUFS）。
+> **母带里不许做修复、不许加空间**：降噪 / 陷波 / 去混响 / 静音属于**清理**阶段；
+> 混响与立体声宽度属于**混音**阶段（渲染链里排在静音之后、母带之前）。
+> **只有用户明确说不需要时才关掉**（`--master off`），此时**不提响度**，
+> 目标以**清理后的实测响度**为准（不是原始素材的响度 —— 清理必然改变能量）。
+> 录制背景和低 SNR 只收敛混音空间的混响湿声量，不许偷偷关掉 Master 或响度统一。
+> **响度必须打满目标**：不许为躲瞬态峰值把增益砍到响度不足；瞬态交母带限幅器处理。
+> **交付门禁（不可绕过）**：实测与目标差 > 0.6 LU、或真峰值超限 = 没做到 Master，
+> 产物会被改名为 `.rejected` 并**拒绝交付**；定稿文件保留，可重做母带。
+> **改母带不必重跑清理**：`run --stage clean` 只出定稿文件，
+> `audioclean.py master <定稿>` 单独重跑母带（换响度目标、换交付平台）。
 
 **再补一句录制背景**（决定整条策略基调，也写进报告留痕）：
 
@@ -109,9 +144,9 @@ description: 五条主线：①「音频清理」——清理乐队现场录音/
 
 传进 `--context`。背景不推翻客观测量，只微调方向：
 - **纯内录** → 降噪减半、不去混响（内录底噪少、无房间反射）
-- **手机/机内麦直录** → 降噪收敛 70%、母带 glue 关闭（底噪藏在压缩里，狠降易出水声）
+- **手机/机内麦直录** → 降噪收敛 70%、混音空间的混响湿声量收敛（底噪藏在压缩里，狠降易出水声），**但 Master 与响度统一照做**
 - **现场远距离拾音 / 空旷回声环境** → 去混响 + 低频单声道化积极
-- **乐队现场/排练** → 建议分轨；**发布** → 目标响度提到 -14 LUFS；**存档** → 保持原响度
+- **乐队现场/排练** → 建议分轨；**发社交媒体** → 默认 Master + 统一到 -14 LUFS；**存档** → 保持原响度
 
 用户不知道/随便就跳过，引擎按实测兜底。可打印完整话术：`python3 scripts/audioclean.py context-help`
 
@@ -132,7 +167,7 @@ python3 scripts/audioclean.py analyze "<文件或目录>"
 ### 第 2 步：预演方案
 
 ```bash
-python3 scripts/audioclean.py run "<输入>" --out ./cleaned --feedback "<用户原话>" --dry-run
+python3 scripts/audioclean.py run "<输入>" --feedback "<用户原话>" --dry-run
 ```
 
 确认「方案」那行是否符合预期（降噪强度、HPF、EQ 段数、只压人声/归零区间）。
@@ -145,11 +180,39 @@ python3 scripts/audioclean.py run "<输入>" --out ./cleaned --feedback "<用户
 ### 第 3 步：正式处理
 
 ```bash
-python3 scripts/audioclean.py run "<文件或目录>" --out ./cleaned --feedback "<用户原话>"
+python3 scripts/audioclean.py run "<文件或目录>" --feedback "<用户原话>"
 ```
 
-- 单文件 → 输出 `<out>/<原名>_clean.<ext>`
+- **结果默认写在源文件所在目录**（`--out <目录>` 可改）
+- 单文件 → `<源目录>/<原名>_clean.<ext>`，同时留下 `<原名>_premaster.wav`（已定稿的混音）、
+  `<原名>_stems/`（走了分轨就有）、`<原名>_work/`（中间文件，默认保留）
+- **视频素材例外**：`run` 一律只出 `<原名>_clean.wav` 供试听（此时 `<ext>` = `wav`），
+  等用户点头后再用 `mux` 合成视频；**纯音频素材直接出 `<原名>_clean.wav`，不需要这一步**
 - 目录 → 递归处理，保持相对目录结构，单文件失败不中断整批
+
+**处理链的固定顺序**（不可颠倒，代码里就是这条链）：
+
+```
+清理：降噪 → 去混响 → 下扩展器 → 高通/hum/共振/平衡 EQ → 动态 EQ → 段落时变 EQ → 低频单声道化
+     → 静音（头尾讲话 / 整段归零）
+混音：极轻混响 + 立体声宽度            ← 必须在静音之后
+母带：母线压缩 → 响度定标 → 真峰值限幅 → 编码   ← 落在最终交付文件上
+```
+
+> **两条边界**：静音必须在混音空间之前（否则混响延迟线会吃进讲话，尾巴漏进演奏段）；
+> 渲染链不做整体增益、不做限幅（那是母带的事，且必须落在交付文件上）。
+
+**想分两阶段做**（清理定稿后再母带，改母带不必重跑分轨）：
+
+```bash
+# 纯音频：清理定稿与母带分开（改母带不必重跑分轨）
+python3 scripts/audioclean.py run 素材.wav --stage clean   # 只清理 → <源目录>/<名>_premaster.wav
+python3 scripts/audioclean.py master <源目录>/<名>_premaster.wav           # 母带 → <名>_master.wav
+
+# 视频：第一步 run 默认只出 _clean.wav 供试听；用户点头后才合成视频
+python3 scripts/audioclean.py run 素材.mp4 --audio-only
+python3 scripts/audioclean.py master <源目录>/<名>_premaster.wav --video 原视频.mp4   # 确认后：母带直接落在最终 mp4
+```
 
 分轨路径会依次打印：
 
@@ -168,9 +231,12 @@ python3 scripts/audioclean.py run "<文件或目录>" --out ./cleaned --feedback
 
 ### 第 4 步：验收（必须做，别只看日志）
 
-1. 看输出的「校验」行：长度一致 + 响度是否达标
+1. 看输出的「校验」行：长度一致 + 速度不变 + 响度达标
+   - 母带未达标（响度偏差 > 0.6 LU 或真峰值超限）时命令会**直接失败**（退出码 2），
+     产物改名 `.rejected`，**不会交付**；定稿文件 `<名>_premaster.wav` 保留，可重做母带
 2. **打开 `<输出>.report.html`** —— 这是主报告：十维覆盖网格 + EQ 曲线 + 频段对比 +
    结构时间轴 + 逐轨卡片 + 处理清单（每条带"凭什么"）+ 可以试听的成品
+   （视频素材此时只有 `<名>_clean.wav` 试听音频，画面尚未合成；等用户点头后才 `mux` 回封）
 3. 需要时打开 `.report.md` / `.report.json`（前者适合贴进聊天，后者给机器读）
 4. 把报告里「局限与风险」的内容转述给用户（尤其降噪过度、削波、未分轨）
 5. 提示用户按「复听建议」听四个点
@@ -182,10 +248,12 @@ python3 scripts/audioclean.py run "<文件或目录>" --out ./cleaned --feedback
 
 正确做法：打开 HTML 报告 → 右侧面板拖到想的档位 → 点「生成下一步提示词」→
 拿到的提示词里已经有：素材路径、上一轮做了什么、本轮改哪几档、可直接执行的命令。
+视频素材生成的命令会自动带 `--audio-only`，并附「试听确认后 `mux` 回封」的第二步；
+纯音频素材不含这一步。
 
 ```bash
 # 报告面板给出的精确调参（优先级高于 --feedback）
-python3 scripts/audioclean.py run 素材.wav --out ./cleaned --force \
+python3 scripts/audioclean.py run 素材.wav --force \
   --tune '{"eq":[{"freq_hz":120,"gain_db":-2}],"hum":"off","lufs_delta":-1}' \
   --feedback "低频有点薄了，想厚一点点"
 
@@ -198,6 +266,14 @@ python3 scripts/audioclean.py run 素材.wav --hum strong      # 更彻底
 > **两条通道各管一段**：`--feedback` 是自然语言（会被关键词解析成乘数，是近似值）；
 > `--tune` 是结构化 dB 与开关（不过 NLP，零损失）。报告里已写明「以 `--tune` 为准」。
 > 若两者冲突，`--tune` 生效。
+
+**只改母带时不要重跑清理**（换响度目标 / 换交付平台 / 改压缩档位）——
+直接对定稿文件重跑母带，分轨与清理一律不用重做：
+
+```bash
+python3 scripts/audioclean.py master <源目录>/<名>_premaster.wav --lufs -16 --tp -1.5 --comp light
+python3 scripts/audioclean.py master <源目录>/<名>_premaster.wav --video 原视频.mp4   # 仅在试听确认后：母带直接落在最终 mp4
+```
 
 ---
 
@@ -292,7 +368,7 @@ python3 scripts/multisource_master.py stems --work "<素材目录>/_master" <素
 python3 scripts/multisource_master.py select --work "<素材目录>/_master"
 ```
 
-- 用 `htdemucs_6s` 对每个源做 6 分轨（drums / bass / other / vocals / guitar / piano）。
+- 用 `bs_6stem_fixed`（BS-RoFormer 6 分轨，精度高于 `htdemucs_6s`）对每个源做 6 分轨（drums / bass / other / vocals / guitar / piano）。
 - 逐声部按 `0.55×活跃电平 + 0.45×SNR − 削波惩罚` 打分，选最优来源，产出 `selection.json`。
 - **不做盲目平均**：同源不同机位存在亚毫秒时差，平均会梳状滤波；逐轨硬选最稳。
 - 若某轨 measured 与听感不符（例如想要竖屏的鼓底鼓），用 `--map drums=02_vertical` 手工覆写。
@@ -301,19 +377,23 @@ python3 scripts/multisource_master.py select --work "<素材目录>/_master"
 
 ```bash
 python3 scripts/multisource_master.py master --work "<素材目录>/_master" \
-  --out "<歌曲目录>/<歌曲名>_母带_多源择优.wav" --lufs -11 --tp -1.0 --compare-single
+  --out "<歌曲目录>/<歌曲名>_母带_多源择优.wav" --lufs -14 --tp -1.5 --compare-single
 ```
 
-- 重组各声部最优来源 → 28Hz 高通去隆隆 → 轻胶水压缩（默认 2:1）→ 轻微立体声宽度 →
-  **ffmpeg 两遍 loudnorm**（默认 -11 LUFS / -1.0 dBTP / LRA 11；发布用 -14，剪辑用 -11）。
+- 重组各声部最优来源（超 0dBFS 只做**线性缩放**，绝不硬削波）→ 28Hz 高通去隆隆（**修复**）→
+  轻微立体声宽度（**混音**）→ 统一母带（`ac_core/master.py`：母线压缩 → 线性增益定响度 →
+  过采样真峰值限幅；默认 -14 LUFS / -1.5 dBTP）。
+- **母带不压动态**：`--lra` 只作记录；母带用线性增益而不是 loudnorm（loudnorm 在受真峰值限制时
+  会回退动态模式，把现场动态压扁）。
 - **人声偏硬/顶在乐器前时**：先量各轨 RMS 与 2–6k / 6–16k 频段（独立录音常比机位拾音亮 10–20dB 且电平更高），
   再用 `--vocal-soften 1.0~1.5` 对选中的人声轨单独柔化（220Hz 微暖、3.2k 临场与 7.5k 齿音宽 Q 衰减、
   按强度回落 1.2dB/档），配合 `--glue-ratio 1.3~1.4` 放宽母带压缩；不改乐器轨的空气感与响度目标。
   **若只是人声略靠前、音色本身可接受，只用 `--vocal-gain -1.0~-1.5` 压低人声轨电平**，
   不做 EQ/压缩改动——EQ 削多了会让人声发糊，比发硬更难救。
 - `--compare-single` 同时输出响度对齐后的「最佳单源」版，方便用户 A/B 试听。
-- 产出 `master_report.json`：逐轨来源、母带链、输入/输出实测响度。
-- 响度精度必须用 ffmpeg ebur128 / two-pass loudnorm，不用自算 LUFS 定增益。
+- 产出 `master_report.json`：逐轨来源、母带链、输入/输出实测响度、每轮闭环记录。
+- **交付门禁**：母带未达标（响度偏差 > 0.6 LU 或真峰值超限）时直接失败，产物改名 `.rejected`。
+- 响度精度用 ffmpeg ebur128（BS.1770 参考实现）测量，不用自算 LUFS 定增益。
 
 ### 第 C4 步：验收
 
@@ -379,8 +459,10 @@ python3 scripts/stem_assign.py run \
 
 - 按起音波峰自动对齐各轨（相关度低时不冒险平移），以底稿或最长声明轨为主轴铺满；
 - 同声部多段按权重混合，`择优选一条` 时按活跃电平挑一段；
-- 轻母带（28Hz 高通 + 轻胶水压缩 + 微宽）→ ffmpeg 两遍 loudnorm 定响度（默认 -14 LUFS）；
-- 声明了「底稿」且缺声部时，用 `htdemucs_6s` 从底稿分轨补齐；**分轨环境缺失就明确告知没补齐哪些声部**，
+- 混合后超 0dBFS 只做**线性缩放**（绝不硬削波：削波失真母带修不回来）；
+- 28Hz 高通（**修复**）+ 微宽（**混音**）→ 统一母带（`ac_core/master.py`：母线压缩 → 线性增益定响度 →
+  过采样真峰值限幅；默认 -14 LUFS / -1.5 dBTP）；母带未达标会拒绝交付（产物改名 `.rejected`）；
+- 声明了「底稿」且缺声部时，用 `bs_6stem_fixed` 从底稿分轨补齐；**分轨环境缺失就明确告知没补齐哪些声部**，
   不假装成功（安装：`python3 scripts/audioclean.py bootstrap`）。
 
 ### 第 E4 步：验收与人话交付
@@ -451,8 +533,8 @@ python3 scripts/video_lyrics.py build <视频> --lang zh --out-dir "<视频目�
 # 只体检
 python3 scripts/audioclean.py analyze 素材.mp4
 
-# 标准清理（自动判断是否分轨）
-python3 scripts/audioclean.py run 素材.mp4 --out ./cleaned
+# 标准清理（自动判断是否分轨；结果/分轨/定稿默认落在素材旁边）
+python3 scripts/audioclean.py run 素材.mp4
 
 # 带听感
 python3 scripts/audioclean.py run 素材.mp4 --feedback "太闷，鼓听不清，前面有人说话"
@@ -472,7 +554,7 @@ python3 scripts/audioclean.py run 素材.mp4 --feedback "稍微去掉一点点�
 python3 scripts/audioclean.py run 素材.wav --tune '{"dereverb":true,"dereverb_amount":0.15}'
 
 # 用报告面板生成的精确调参（推荐用于第二轮）
-python3 scripts/audioclean.py run 素材.mp4 --out ./cleaned --force \
+python3 scripts/audioclean.py run 素材.mp4 --force \
   --tune '{"eq":[{"freq_hz":120,"gain_db":-2,"q":0.9}],"hum":"off"}'
 
 # 只调嗡嗡声档位
@@ -488,11 +570,16 @@ python3 scripts/audioclean.py run 素材.mp4 --expander on    # 强制启用
 python3 scripts/audioclean.py run 素材.mp4 --expander off   # 关闭（保留原始尾音/氛围）
 python3 scripts/audioclean.py run 素材.mp4 --expander auto  # 按实测底噪/动态范围自动判断（默认）
 
-# 母带（最后的 glue 混响 + 立体声宽度 + 响度提升）
-python3 scripts/audioclean.py run 素材.mp4 --master on      # 轻量 glue（默认）
-python3 scripts/audioclean.py run 素材.mp4 --master medium  # 中等空间感（更明显混响+加宽）
-python3 scripts/audioclean.py run 素材.mp4 --master off     # 不加混响/宽度（最保守）
-python3 scripts/audioclean.py run 素材.mp4 --master auto    # 按实测底噪自动判断（默认）
+# 母带（母线压缩 + 响度定标 + 真峰值限幅，落在交付文件上）
+python3 scripts/audioclean.py run 素材.mp4 --destination social --master on  # 发社交媒体：默认，统一到 -14 LUFS
+python3 scripts/audioclean.py run 素材.mp4 --master medium  # 混音空间更强（混响 -18dB + 加宽）+ 压缩 medium
+python3 scripts/audioclean.py run 素材.mp4 --master off     # 只清理：不提响度，目标 = 清理后实测
+python3 scripts/audioclean.py run 素材.mp4 --master-comp off  # 母带不做母线压缩
+
+# 两阶段：先清理定稿，再单独做母带（改母带不必重跑分轨；纯音频示例）
+python3 scripts/audioclean.py run 素材.wav --stage clean                     # → <名>_premaster.wav
+python3 scripts/audioclean.py master <名>_premaster.wav --lufs -16            # 只重做母带
+python3 scripts/audioclean.py master <名>_premaster.wav --video 素材.mp4      # 仅在试听确认后：母带直接落在最终 mp4
 
 # 明确要「结尾」的说话声消失（开头不动）
 python3 scripts/audioclean.py run 素材.mp4 --feedback "结尾有人在说话" --mute-scope pre-roll
@@ -500,11 +587,27 @@ python3 scripts/audioclean.py run 素材.mp4 --feedback "结尾有人在说话" 
 # 开头+结尾的说话声都去掉（只压人声，音乐与掌声保留；结尾仍需"人声还在"才动手）
 python3 scripts/audioclean.py run 素材.mp4 --mute-scope head-tail
 
-# 强制 6 分轨 + 点名声部
+# 先只出音频供试听确认，确认后再合成视频
+python3 scripts/audioclean.py run 素材.mp4 --audio-only --destination social --master on
+
+# 人声突出 + 只给人声加一点混响
+python3 scripts/audioclean.py run 素材.mp4 --vocal-boost 2.5 --vocal-reverb -15
+
+# 人声单独压缩并提响度（只动 vocals 轨，乐器动态不动）
+python3 scripts/audioclean.py run 素材.mp4 --audio-only --stems force \
+  --vocal-comp medium --vocal-boost 3
+
+# 强制 6 分轨 + 点名声部（分轨自动落盘到 <源名>_stems/，第二次跑自动复用）
 python3 scripts/audioclean.py run ./素材 --stems force --extract guitar,piano
 
-# 分轨后把各轨 wav 留下来（练琴/做伴奏用）
-python3 scripts/audioclean.py run 素材.mp4 --stems force --save-stems
+# 分轨产物位置 / 强制重分
+python3 scripts/audioclean.py run 素材.mp4 --stems force --stems-dir <目录>   # 指定分轨目录
+python3 scripts/audioclean.py run 素材.mp4 --stems force --re-separate         # 忽略已有分轨，重分一次
+
+# 中间文件：默认保留在 <源名>_work/；要清就明确说
+python3 scripts/audioclean.py run 素材.mp4 --clean-temp                       # 跑完即删中间文件
+python3 scripts/audioclean.py clean <目录> --yes                              # 事后清理（先列清单，走废纸篓）
+python3 scripts/audioclean.py clean <目录> --what stems --yes                  # 连分轨一起清（谨慎）
 
 # 只要人声/伴奏两轨
 python3 scripts/audioclean.py run 素材.wav --stems force --two-stems vocals
@@ -597,14 +700,20 @@ python3 scripts/video_lyrics.py build <视频> --title "歌名" --artist "原唱
 | 明显糊成一团、要分层次 | `--stems force` |
 | 只想分离某个声部 | `--stems force --extract piano` 或 `--two-stems vocals` |
 | 分轨后有"乐器忽有忽无"的幻觉感 | 降低分轨权重 `--stems-weight 0.6`（更多保留原混合） |
-| 想单独拿某一轨练琴/做伴奏 | `--save-stems`（输出到 `<输出名>_stems/`） |
+| 想单独拿某一轨练琴/做伴奏 | 分轨默认就落盘在 `<源名>_stems/`（`stems.json` 记来源与模型），直接取用 |
 | 降噪后出现水声/金属味 | `--denoise 0.3` 或更低 |
-| 教学/培训交付 | `--target-lufs -16`（默认） |
-| 网络发布 | `--target-lufs -14` |
+| 发社交媒体（默认） | `--destination social --master on`，统一到 -14 LUFS |
+| 教学/培训交付 | `--destination teaching`（-16 LUFS） |
+| 只清理、不要母带/不要提响度 | `--master off`（目标 = 清理后实测响度，不做压缩） |
 | 存档不再加工 | `--profile archive` |
 | 想保留开场说话 | `--mute-scope none` 或 `--feedback "保留开头"` |
 | 去掉结尾讲话 | `--feedback "结尾有人在说话"`（会自动分轨，用人声轨确认） |
 | 头尾的人声都想清（音乐保留） | `--feedback "去掉头尾一些人讲话的声音"` 或 `--mute-scope head-tail` |
+| 纯器乐 / FREE JAM / 没有演唱 | `--mute-scope none`（禁止把乐器误当人声压掉），低 SNR 时配 `--stems-weight 0.6` 保留更多原混合；单声道异常时改用 `--stems off` |
+| 人声要突出一点 | `--vocal-boost 2.5`（只提 vocals 轨，乐器不动） |
+| 人声忽大忽小、要压住并提响度 | `--vocal-comp medium --vocal-boost 3`（仅 vocals 轨 3:1 压缩 + makeup 抬响度，乐器动态不动；档位 off/light/medium/strong） |
+| 只给人声加一点混响 | `--vocal-reverb -15`（湿声 dB，只作用 vocals 轨，不糊乐器与底噪） |
+| 先试听音频再合成视频（视频必走，音频无需） | 第一步 `run` 默认只出 `<原名>_clean.wav`（`--audio-only` 可省略）；用户确认后第二步 `audioclean.py mux <原视频> <确认的_clean.wav> --out <输出目录>` 原样贴回画面 |
 | 只要"一点点"嗡嗡声/只削轻微 | 原话带上「一点点 / 稍微」——引擎会把强度降到 0.42 倍 |
 | 只想稍减房间反射（不抹干） | `--tune '{"dereverb":true,"dereverb_amount":0.15}'`（0.05–0.6；只作用 300Hz 以上） |
 | 反射很重、要更彻底 | `dereverb_amount` 0.3–0.4，或改用分离式去混响模型（Tier 2） |
@@ -614,7 +723,8 @@ python3 scripts/video_lyrics.py build <视频> --title "歌名" --artist "原唱
 | 前后段差别大（副歌轰/主歌空） | 默认已开（`--dynamic-tone auto`）；想更狠用 `strong` |
 | 不想让处理随时间变 | `--dynamic-tone off`（整首一条静态曲线） |
 | 停顿处有杂音/串音、尾音拖 | `--expander on`（或原话「间隙有杂音/串音」）；要保留原始氛围就 `--expander off` |
-| 声音发干、没空间感、太散 | `--master on`（或原话「太干/要空间感」）；`--master medium` 更明显；`--master off` 不加 |
+| 发社交媒体 / 要统一响度提响度 | 默认已做（`--destination social --master on`）；`--master medium` 空间感更强 |
+| 只清理、不要 Master、不要提响度 | `--master off`（目标 = 清理后实测响度） |
 | 段落切得太碎/太粗 | `--section-sec 2`（默认）→ 4 更粗；1 更细（代价是段更多） |
 | 分轨很慢 | `--device mps`（Apple Silicon）/ `--device cpu` |
 | 只要方案不落盘 | `--dry-run` |
@@ -647,8 +757,14 @@ python3 scripts/video_lyrics.py build <视频> --title "歌名" --artist "原唱
    - 保底层（原混合 × 0.15）：gate + 卫兵链（高通/hum/共振）
    - 分轨层（Σ stem × 0.85）：gate + 卫兵链 + **该乐器音色 EQ** + 该轨电平
    - 总线（混音后一次）：**全局平衡 EQ** + 动态 EQ + 低频单声道化 + 总增益
-10. **峰值保护**。重混后峰值可能超 0dBFS，先退增益再让 limiter 兜底，
-    避免 limiter 硬压十几 dB 产生失真（宁可响度略低）。
+10. **母带响度闭环，禁止为躲限幅而砍增益**。排练录音峰值因数高（鼓点/拍手尖峰），
+    若按「峰值 + 目标增益 > 限幅阈值」就把整体增益一刀切退回去，响度会卡在
+    −17~−18 LUFS、用户听感明显不足（实测踩过）。正确做法：由 lookahead limiter
+    （`alimiter attack=0.5ms, level=false, limit=true_peak_limit`）管理瞬态尖峰，
+    增益按 `target_lufs - 实测 LUFS` 给足（单次上限 +9dB 防放大爆音），
+    编码后复测 LUFS，偏差 > 0.6 LU 再闭环补差（最多 2 轮）。
+    **交付条件：实测响度距目标 ≤ 0.6 LU，且 True Peak ≤ -1.0 dBTP；
+    响度不足一律视为未达标，不得交付。**
 11. **分轨之后必须逐轨分析，否则等于套表**。每轨独立测：频段、频谱重心、
     噪底/SNR、工频突出度、<80Hz 能量占比、活跃度。处方只从这些数字里来。
     - "150–300Hz 堆积"是**总线**的事：整曲如此时每轨看也都如此，
@@ -681,12 +797,18 @@ python3 scripts/video_lyrics.py build <视频> --title "歌名" --artist "原唱
     触发看 SNR/动态范围：SNR<35dB 或 DR<20dB 才启用，否则宁可不动，
     避免把正常的轻声演奏也压下去。
 
-16. **母带（mastering）是"加法"，去混响是"减法"，顺序不能反**。现场录音的混响是
-    房间的、糊的、散的，先去混响（dereverb）削脏尾巴；最后一步才加**极轻**的母线
-    glue 混响（Schroeder，湿声 -24dB ≈ 4%），让分轨重混后"各轨各说各话"的听感重新
-    拢成一首。加多了会"假、糊"，所以默认 light、SNR<25dB 时干脆关掉（glue 会把底噪
-    也糊一遍）。立体声宽度用 Mid/Side，只放大 Side 不动 Mid，保单声道兼容。响度提升
-    沿用 target_lufs + 两遍校正 + limiter，不另设母带响度目标。master 只在总线做一次。
+16. **母带只动整体：母线压缩 + 响度定标 + 真峰值限幅，三者都落在最终交付文件上**。
+    母带里**不许做修复**（降噪 / 陷波 / 去混响 / 静音属于清理阶段），
+    **不许加空间**（混响与立体声宽度属于**混音**阶段）。
+    混音空间排在**静音之后**：先静音再进混响延迟线，否则头尾讲话的尾巴会漏进演奏段
+    （实测泄漏量很小 —— 把讲话抬高 30dB 后演奏段开头也只多 +0.02dB —— 但职责必须分清）。
+    立体声宽度用 Mid/Side，只放大 Side 不动 Mid，保单声道兼容。
+    真峰值用**过采样限幅**（4 倍过采样 + `alimiter` + latency 补偿），不是采样峰值；
+    最终要封装成有损 AAC 的视频素材额外留 0.5dB 余量。
+    **默认必须做 Master**（发社交媒体统一到 -14 LUFS）；只有用户明确说
+    「只清理、不要 Master / 不要提响度」时才 `--master off`，此时目标以**清理后实测**为准。
+    **母带可独立重跑**：`run --stage clean` 出定稿文件，`audioclean.py master <定稿>` 只做母带，
+    换响度目标 / 换交付平台都不必重跑分轨与清理。
 
 17. **去混响有三条硬约束**：① 只在总线做一次（逐轨做会叠 6 层、把尾音切碎）；
     ② 只作用 **300Hz 以上**（低频是直达声与贝斯基频，全频段谱减会把低频抽薄、变空洞）；
@@ -700,11 +822,19 @@ python3 scripts/video_lyrics.py build <视频> --title "歌名" --artist "原唱
 
 ## 输出物
 
+**默认全部落在源文件所在目录**（`--out` 可改；指定后分轨与中间文件一起跟过去）。
+
 ```
-<out>/<原名>_clean.<ext>            # 成品（视频画面 -c:v copy 原样保留）
-<out>/<原名>_clean.report.html     # 主报告（每次必出）：能看、能听、能调
-<out>/<原名>_clean.report.json     # 全量技术记录（参数/检测值/EQ/校验/调参记录）
-<out>/<原名>_clean.report.md       # 人读摘要（适合贴进聊天）
+<结果根>/<原名>_clean.<ext>            # 成品：纯音频直接是 .wav；视频第一阶段只出 .wav，
+                                      # 用户确认后 mux 才生成 <原名>_clean.mp4（画面 -c:v copy）
+<结果根>/<原名>_premaster.wav          # 清理定稿（float WAV，母带阶段的输入）—— 必留
+<结果根>/<原名>_premaster.stage.json   # 交接单：定稿路径 / 目标 / 实测 / 分轨目录
+<结果根>/<原名>_clean.master.json      # 母带记录（每轮闭环、最终 LUFS / dBTP）
+<结果根>/<原名>_stems/                 # 分轨产物：6 个 <声部>.wav + stems.json 清单 —— 必留
+<结果根>/<原名>_work/                  # 中间文件（渲染裸流）—— 默认保留
+<结果根>/<原名>_clean.report.html      # 主报告（每次必出）：能看、能听、能调
+<结果根>/<原名>_clean.report.json      # 全量技术记录（参数/检测值/EQ/校验/调参记录）
+<结果根>/<原名>_clean.report.md        # 人读摘要（适合贴进聊天）
 ```
 
 ### HTML 报告是「固定模板 + 数据填充」
@@ -734,15 +864,28 @@ python3 scripts/video_lyrics.py build <视频> --title "歌名" --artist "原唱
 「生成下一步提示词」弹窗（复制 / 下载 .md）。滑杆与引擎维度严格一一对应，
 不出现"调了但引擎不认识"的控件。
 
-**长度契约**：输出音频样本数与输入完全一致；视频回封以视频流时长对齐（`apad` + `-shortest`）。
+**长度与速度契约（硬性）**：输出音频样本数与输入完全一致，**播放速度绝对不变**；
+视频回封以视频流时长对齐（`apad` + `-shortest`），且必须按裸流真实采样率/声道数读取。
+每一条输出都要通过「长度校验 ✅ / 速度 ✅ 不变」，不通过不得交付。
 不建议用其它工具再裁切，否则回贴时间轴会偏。
+
+**落盘契约（硬性）**：
+- 结果、分轨、定稿、中间文件**默认全部建在源素材所在目录**（常是外接硬盘），不占系统盘、不落 `/tmp`；
+  `--out` / `--stems-dir` / `--work` 可显式改位置，但也应指向源盘。
+- **分轨是全程产物，必须落盘并保留**：跑完立刻写成 `<结果根>/<源名>_stems/`（6 个 `<声部>.wav` +
+  `stems.json` 清单）。之后换权重、重跑母带、声明合成一律复用该目录；**默认不重跑分轨**
+  （清单校验通过就复用，`--re-separate` 才强制重分）。
+- **清理后的结果必须保留**：`<名>_premaster.wav`（定稿）与母带成品都不许删——用户要听最终结果。
+- **中间文件默认也保留**（`<名>_work/`）；只有用户明确要求才清理：运行中加 `--clean-temp`，
+  或事后 `python3 scripts/audioclean.py clean <目录> --yes`（先列清单、需确认、走系统废纸篓）。
+  **禁止在用户没有明确要求时删除任何产物。**
 
 ## 分层能力与降级
 
 | 层级 | 能力 | 依赖 |
 |---|---|---|
 | Tier 0 | 去 hum/drone/hiss、EQ、动态 EQ、响度、视频回封（**做不了"只去人声"**，也不整段静音） | ffmpeg + numpy/scipy（开箱可用） |
-| Tier 1 | 6 分轨（drums/bass/other/vocals/guitar/piano）+ 逐轨修复 + 重混 | demucs（`bootstrap` 一键装） |
+| Tier 1 | 6 分轨（drums/bass/other/vocals/guitar/piano）+ 逐轨修复 + 重混 | audio-separator + BS-RoFormer `bs_6stem_fixed`（`bootstrap` 一键装；`htdemucs_6s` 可回退） |
 | Tier 2 | 额外乐器模型（UVR/MDX） | `bootstrap --extra`（audio-separator） |
 
 任一层失败自动回退上一层，并在 report 的「局限与风险提示」里写明未做到什么、为什么。
@@ -753,7 +896,7 @@ python3 scripts/video_lyrics.py build <视频> --title "歌名" --artist "原唱
 | 现象 | 原因 / 处理 |
 |---|---|
 | `找不到 ffmpeg` | `brew install ffmpeg` |
-| `未找到 demucs` | 跑 `python3 scripts/audioclean.py bootstrap`；或设 `AUDIOCLEAN_DEMUCS` |
+| `未找到分轨后端` | 跑 `python3 scripts/audioclean.py bootstrap`；BS-RoFormer 模型缓存在 `AUDIOCLEAN_MODEL_DIR`；demucs 回退可设 `AUDIOCLEAN_DEMUCS` |
 | 分轨很慢 | 首次要下模型；之后用 `--device mps`；长素材可 `--stems off` |
 | 输出没变短但"感觉不对" | 看 report 的频段表；多半是降噪过强或提升过量，调 `--denoise` |
 | 视频没声音 | 容器不支持（如 webm 里放 aac）→ `--audio-codec libopus` |
@@ -762,10 +905,12 @@ python3 scripts/video_lyrics.py build <视频> --title "歌名" --artist "原唱
 
 ## 交付前自检
 
-- [ ] 长度校验 ✅
+- [ ] 开工前已问「发到哪里」「要不要 Master」；发社交媒体默认 Master + -14 LUFS，用户说只清理则不提响度
+- [ ] 视频素材已走两阶段：`run` 只出 WAV 给用户确认，确认后才 `mux` 回封视频；纯音频素材已直接交付成品
+- [ ] 长度校验 ✅ 且「速度 ✅ 不变」（禁止任何变速；不得因声道/采样率声明错位导致音频变慢/变快）
 - [ ] `.report.html` 已生成，双击能开（file:// 下不报错），曲线/时间轴/声部卡片有内容
 - [ ] 附录里「处理了 N 维」没有该做却标成"无需处理"的项
-- [ ] 响度与目标偏差 ≤ 1 LU
+- [ ] Master 打开时实测响度与目标偏差 ≤ 0.6 LU、True Peak ≤ -1.0 dBTP（不许为躲峰值砍增益导致响度不足）
 - [ ] 没有"压人声边界咔哒"（40ms 淡变，仍建议听 0–5s 和最后 5s）
 - [ ] 讲话没了，但同段的伴奏/掌声**还在**（这是最关键的一条，别把音乐一起抹了）
 - [ ] 低频降了但没变空洞

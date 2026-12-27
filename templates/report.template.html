@@ -816,12 +816,15 @@ function needStems(){
   return S.mute==='tail'||S.mute==='both'||S.stems==='force'||Object.keys(S.sg).some(n=>S.sg[n]);
 }
 function buildCmd(tune){
-  const cli=D.cli||{};
+  const cli=D.cli||{}, M=D.meta||{};
+  const isVideo=M.kind==='video';
   const q=s=>'"'+String(s).replace(/"/g,'\\"')+'"';
-  const outDir=(D.meta.output||'').replace(/[^\/\\]+$/,'').replace(/\/$/,'')||'./cleaned';
+  const outDir=(M.output||'').replace(/[^\/\\]+$/,'').replace(/\/$/,'')||'./cleaned';
   const stemsFlag=needStems()?'force':(S.stems==='off'?'off':(cli.stems||'auto'));
-  const L=['cd '+q(D.meta.skill_root),'python3 scripts/audioclean.py run '+q(D.meta.input),
+  const L=['cd '+q(M.skill_root),'python3 scripts/audioclean.py run '+q(M.input),
            '  --out '+q(outDir),'  --force'];
+  // 视频素材任何一轮都只先出音频供试听确认；纯音频素材不加此开关
+  if(isVideo) L.push('  --audio-only');
   const st=sayText();
   if(st) L.push('  --feedback '+q(st));
   if(tune) L.push('  --tune '+q(JSON.stringify(tune)));
@@ -837,8 +840,11 @@ function buildCmd(tune){
 }
 function buildPrompt(){
   const tune=buildTune(), st=sayText(), R=D.result||{}, M=D.meta||{};
+  const isVideo=M.kind==='video';
+  const q=s=>'"'+String(s).replace(/"/g,'\\"')+'"';
+  const outDir=(M.output||'').replace(/[^\/\\]+$/,'').replace(/\/$/,'')||'./cleaned';
   const L=[];
-  L.push('【任务】对同一条现场录音做第二轮清理（依据上一轮 HTML 报告的调参）');
+  L.push('【任务】对同一条现场'+(isVideo?'录像':'录音')+'做第二轮清理（依据上一轮 HTML 报告的调参）');
   L.push('素材：'+M.input);
   L.push('上一轮输出：'+M.output);
   L.push('上一轮报告：'+M.report_html+'（同目录）');
@@ -851,6 +857,12 @@ function buildPrompt(){
   L.push('');
   L.push('三、直接可跑的命令');
   L.push(buildCmd(tune));
+  if(isVideo){
+    L.push('');
+    L.push('视频素材两阶段（不可跳过）：');
+    L.push('① 上面这条命令带 --audio-only，只输出 '+q(M.output)+' 供试听；确认前不得合成视频。');
+    L.push('② 试听确认后，再执行：python3 scripts/audioclean.py mux '+q(M.input)+' '+q(M.output)+' --out '+q(outDir));
+  }
   L.push('');
   L.push('四、上一轮实际做了什么（对照，避免重复叠加同一处）');
   (D.actions||[]).forEach(a=>L.push('- ['+a.group+'] '+a.title+'：'+(a.detail||'')
@@ -874,6 +886,9 @@ function buildPrompt(){
   L.push('- 输出必须与原素材等长：头尾静音只填空、不裁切，样本数不变');
   L.push('- 尾段静音必须先分轨判断"乐器停 + 人声仍活跃"，否则保留现场氛围');
   L.push('- 若调参与实测冲突（如高底噪却要空气感），按实测拒绝并说明原因，不要硬提');
+  L.push(isVideo
+    ? '- 视频在 run 阶段只出 WAV 交用户试听确认，确认后才用 mux 回封；确认前不得合成视频'
+    : '- 纯音频素材直接输出成品音频，不需要 --audio-only / mux 视频回封这一步');
   L.push('- 改完把新的 .report.html 也生成出来，方便我再调一轮');
   return L.join('\n');
 }

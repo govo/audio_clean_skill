@@ -4,13 +4,14 @@
 # 可选环境变量：
 #   AUDIOCLEAN_VENV        安装位置（默认 ~/.workbuddy/toolenvs/audioclean）
 #   AUDIOCLEAN_PIP_INDEX   PyPI 镜像，例如 https://pypi.tuna.tsinghua.edu.cn/simple
-#   AUDIOCLEAN_MODEL       预热模型（默认 htdemucs_6s）
+#   AUDIOCLEAN_MODEL       预热模型（默认 bs_6stem，BS-RoFormer 6 分轨）
+#   AUDIOCLEAN_MODEL_DIR   BS-RoFormer 权重缓存目录（默认 $VENV/models）
 #
 # 用法：bash scripts/bootstrap.sh [--extra]
 set -uo pipefail
 
 VENV="${AUDIOCLEAN_VENV:-$HOME/.workbuddy/toolenvs/audioclean}"
-MODEL="${AUDIOCLEAN_MODEL:-htdemucs_6s}"
+MODEL="${AUDIOCLEAN_MODEL:-bs_6stem_fixed}"
 INDEX_URL="${AUDIOCLEAN_PIP_INDEX:-}"
 WITH_EXTRA=0
 for arg in "$@"; do
@@ -54,8 +55,8 @@ step "安装 demucs"
 # numpy / soundfile 必须显式装：demucs 的依赖声明不保证它们存在，
 # 缺 numpy 时 torch 会报 "Failed to initialize NumPy"，demucs 直接 ImportError。
 if ! VIRTUAL_ENV="$VENV/.venv" uv pip install --python "$PY" "${PIP_ARGS[@]}" \
-      "demucs>=4.0.1" "numpy" "soundfile"; then
-  echo "✗ demucs 安装失败（常见原因：julius/openunmix 在新 Python 上编译失败）"
+      "demucs>=4.0.1" "audio-separator>=0.49" "numpy" "soundfile"; then
+  echo "✗ demucs / audio-separator 安装失败（常见原因：julius/openunmix 在新 Python 上编译失败）"
   echo "  可尝试 Python 3.12：uv venv --python 3.12 \$VENV/.venv 后重跑"
   exit 1
 fi
@@ -67,13 +68,20 @@ if [ "$WITH_EXTRA" = "1" ]; then
 fi
 
 step "预热模型 ${MODEL} （首次会下载权重）"
-"$PY" - "$MODEL" <<'PYEOF'
-import sys
-model = sys.argv[1] if len(sys.argv) > 1 else "htdemucs_6s"
+"$PY" - "$MODEL" "$(dirname "$0")" <<'PYEOF'
+import os, sys
+model = sys.argv[1] if len(sys.argv) > 1 else "bs_6stem_fixed"
+sys.path.insert(0, os.path.abspath(os.path.join(sys.argv[2], "ac_core")))
 try:
-    from demucs.pretrained import get_model
-    m = get_model(model)
-    print("✓ 模型就绪：", model, "→", ", ".join(getattr(m, "sources", [])))
+    from bs_roformer import is_bs6_model, ensure_model, STEMS
+    if is_bs6_model(model):
+        ckpt, cfg = ensure_model(model)
+        print("✓ BS-RoFormer 模型就绪：", model, "→", ", ".join(STEMS))
+        print("  ", ckpt, cfg)
+    else:
+        from demucs.pretrained import get_model
+        m = get_model(model)
+        print("✓ 模型就绪：", model, "→", ", ".join(getattr(m, "sources", [])))
 except Exception as e:
     print("✗ 模型预热失败：", repr(e)[:300])
     raise SystemExit(1)

@@ -37,15 +37,48 @@
 # 1. 体检（不改文件）
 python3 scripts/audioclean.py analyze 现场.mp4
 
-# 2. 清理（告诉它你听到的问题）
-python3 scripts/audioclean.py run 现场.mp4 --out ./cleaned \
+# 2. 视频素材第一步：run 默认只出音频（--audio-only 可省略；纯音频直接出成品）
+#    开工前先问「发到哪里」「要不要 Master」；发社交媒体默认 Master 统一到 -14 LUFS
+#    只清理、不提响度时加 --master off；结果/分轨/定稿/中间文件默认落在素材旁边
+python3 scripts/audioclean.py run 现场.mp4 --audio-only \
+    --destination social --master on \
     --feedback "太闷，鼓听不清，前面有人在说话"
 
-# 3. 看报告（HTML 是主报告：图 + 可调参 + 一键生成下一步指令）
-open cleaned/现场_clean.report.html
+# 3. 试听确认 _clean.wav 合格后，再把这条音频原样贴回画面（画面 copy，不重算）
+python3 scripts/audioclean.py mux 现场.mp4 现场_clean.wav
+
+# 4. 看报告（HTML 是主报告：图 + 可调参 + 一键生成下一步指令）
+open 现场_clean.report.html
 ```
 
 目录、视频、纯音频都可以，递归批处理，单个失败不中断。
+
+**产物一律保留，除非你明确要求清理**：
+
+```
+现场_clean.wav            # 母带后的成品
+现场_premaster.wav        # 清理定稿（改母带时直接用它，不必重跑分轨与清理）
+现场_stems/               # 分轨产物（<声部>.wav + stems.json）—— 全程产物，默认复用不重分
+现场_work/                # 中间文件
+现场_clean.report.html    # 主报告
+```
+
+```bash
+python3 scripts/audioclean.py clean <目录>            # 只列清单（预演）
+python3 scripts/audioclean.py clean <目录> --yes      # 确认后移入系统废纸篓
+```
+
+**清理与母带可以分开做**（改响度目标 / 换交付平台时不必重跑分轨与清理）：
+
+```bash
+python3 scripts/audioclean.py run 现场.wav --stage clean                 # 纯音频：只清理 → 现场_premaster.wav
+python3 scripts/audioclean.py master 现场_premaster.wav                   # 只做母带 → 现场_master.wav
+# 视频：先按上面「快速开始」用 --audio-only 出 WAV 试听；用户确认后才合成视频
+python3 scripts/audioclean.py master 现场_premaster.wav --video 现场.mp4  # 确认后：母带直接落在最终 mp4
+```
+
+处理链的固定顺序：清理（降噪/去混响/EQ/动态/静音）→ 混音空间（极轻混响 + 宽度）→ 母带（压缩/响度/真峰值）。
+母带只动整体，落在最终交付文件上；未达标（响度偏差 > 0.6 LU 或真峰值超限）会拒绝交付。
 
 需要 **6 分轨逐轨处理** 时（推荐，效果明显更好）：
 
@@ -61,11 +94,13 @@ python3 scripts/audioclean.py run 现场.mp4 --stems force
 | 去环境嗡声 | 工频哼声（50/60Hz 及谐波）自适应陷波、空调/变压器低频 drone、宽带嘶声 |
 | 频段平衡 | 按乐队频段布局做宽 Q 修正；减法优先，衰减优先于提升 |
 | 分轨逐轨修复 | 6 分轨（鼓/贝斯/人声/吉他/钢琴/其他）→ 各自针对性处理 → 重混 |
+| 人声单独压缩与提响度 | `--vocal-comp light/medium/strong` 仅对 vocals 轨做 2:1/3:1/4:1 动态压缩 + makeup，`--vocal-boost` 额外抬人声电平；乐器动态不动 |
 | 非演奏段静音 | 开场说话、调试、走动 → 静音但**保留时长**，不裁切 |
 | 段落动态 | 按 1 秒步长扫全程切成段落，每段按自身偏离做 ±2.5dB 内的时变均衡（副歌/主歌不同处理） |
 | 用户听感 | 直接吃口语描述（闷/轰/刺/糊/听不清），转换成处理动作 |
 | 报告中调参 | HTML 里拖滑杆 → 曲线/听感/精确参数实时更新 → 生成可执行的下一步提示词 |
-| 严格等长 | 样本数一致；视频 `-c:v copy`，帧数/分辨率/编码逐项保持 |
+| 母带 Master | 默认开启：母线压缩 + 响度定标 + 过采样真峰值限幅，**全部落在最终交付文件上**；响度按实测闭环校正（偏差 ≤0.6 LU），真峰值超限即拒绝交付；`--master off` 时目标 = **清理后实测响度**。改母带不必重跑清理：`--stage clean` 出定稿文件，`audioclean.py master <定稿>` 只做母带 |
+| 严格等长且不变速 | 样本数一致、**播放速度绝对不变**（帧数契约 + 包络相关性校验，异常拒绝交付）；视频 `-c:v copy`，帧数/分辨率/编码逐项保持 |
 | 可解释 | 每条 EQ 决策都带依据，写进报告（含"为什么不做"） |
 
 ## 目录结构
@@ -80,14 +115,14 @@ docs/
   PRD.md                        # 产品需求文档
   sample-analysis.md            # 真实样片实测画像（参数依据来源）
 scripts/
-  audioclean.py                 # 主线 A CLI（guide / analyze / run / bootstrap / feedback-help）
+  audioclean.py                 # 主线 A CLI（guide / analyze / run / mux / bootstrap / feedback-help）
   material_organize.py          # 主线 B CLI（self-test / align / segments / cut）
   multisource_master.py         # 主线 C CLI（analyze / stems / select / master / run）
   stem_assign.py                # 主线 E CLI（guide / template / parse / run / self-test）
   video_lyrics.py               # 主线 D CLI（build / fetch / self-test）
-  bootstrap.sh                  # 分轨环境安装（demucs + torch + 模型预热）
+  bootstrap.sh                  # 分轨环境安装（BS-RoFormer + demucs + torch + 模型预热）
   ac_core/
-    media.py                    # 探测、流式解码、等长编码、视频回封、长度校验
+    media.py                    # 探测、流式解码、等长编码、视频回封、长度/速度校验
     dsp.py                      # 滤波器、谱门限降噪、动态 EQ、LUFS、VAD、音阶判定
     analyze.py                  # 诊断（hum/窄峰/噪底/结构/问题清单）
     intent.py                   # 用户听感 → 处理意图
@@ -166,7 +201,7 @@ python3 scripts/stem_assign.py run --declare "鼓=drum.wav 贝斯=bass.m4a 人�
 ## 其余主线：多源择优合成 / 视频歌词生成
 
 **分支 C：多源择优合成 + Master** —— 同一首歌已有多个对齐的机位/录音时，
-客观体检后择优单源或 6 分轨逐声部择优重组，再 Master 并两遍 loudnorm 提响度：
+客观体检后择优单源或 6 分轨逐声部择优重组，再走统一母带（母线压缩 + 线性增益定响度 + 过采样真峰值限幅）：
 
 ```bash
 python3 scripts/multisource_master.py run --work "<素材目录>/_master" \
@@ -184,7 +219,7 @@ python3 scripts/video_lyrics.py build <视频> --lyrics <歌词文件>
 ## 依赖
 
 - **必需**：`ffmpeg` / `ffprobe`、Python 3.10+、`numpy`、`scipy`
-- **分轨可选**：`demucs`（`bootstrap` 自动安装，首次下载模型约 1–2GB）
+- **分轨可选**：`audio-separator`（BS-RoFormer `bs_6stem_fixed` 六分轨，默认，精度高于 `htdemucs_6s`）+ `demucs` 回退（`bootstrap` 自动安装，首次下载模型约 1–2GB）
 - **额外乐器模型可选**：`audio-separator`（`bootstrap --extra`）
 - **歌词识别兜底可选**：`mlx-whisper`（`~/.workbuddy/toolenvs/lyrics/.venv`，默认模型 `whisper-large-v3-turbo` 约 1.6GB）
 

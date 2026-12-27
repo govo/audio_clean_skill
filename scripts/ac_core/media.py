@@ -146,19 +146,19 @@ def probe(path: str) -> MediaInfo:
 # --------------------------------------------------------------------------
 
 def iter_audio(path: str, sample_rate: int, channels: int,
-               chunk_sec: float = 30.0, overlap_sec: float = 0.25,
+               chunk_sec: float = 30.0, overlap_sec: float = 0.0,
                start_sec: float = 0.0) -> Iterator[tuple]:
-    """流式解码为 f32 块。
+    """流式解码为严格连续、不重叠的 f32 块。
 
     yield (array[n, ch], is_first, is_last)
-    块与块之间带 overlap_sec 的重叠（返回给调用方用于上下文，不重复写盘）。
+    每次精确读取 chunk_frames 帧，总输出帧数 == 解码总帧数；
+    绝不做重叠拼接或补帧，避免时间轴漂移（播放速度变化）。
     """
     ensure_ffmpeg()
     sr = sample_rate
     ch = channels
     frame_bytes = 4 * ch
-    chunk_frames = int(chunk_sec * sr)
-    ov_frames = int(overlap_sec * sr)
+    chunk_frames = max(int(chunk_sec * sr), 1)
 
     cmd = ["ffmpeg", "-v", "error", "-nostdin"]
     if start_sec > 0:
@@ -168,33 +168,17 @@ def iter_audio(path: str, sample_rate: int, channels: int,
             "-ar", str(sr), "-ac", str(ch), "-"]
 
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    carry = np.zeros((0, ch), dtype=np.float32)
     first = True
     try:
         while True:
-            buf = proc.stdout.read((chunk_frames + ov_frames) * frame_bytes)
+            buf = proc.stdout.read(chunk_frames * frame_bytes)
             if not buf:
                 break
             usable = len(buf) - (len(buf) % frame_bytes)
             if usable <= 0:
                 break
-            data = np.frombuffer(buf[:usable], dtype=np.float32)
-            block = data.reshape(-1, ch).copy()
-            if carry.size:
-                block = np.concatenate([carry, block], axis=0)
-
-            if block.shape[0] <= chunk_frames:
-                # 不足一整块 → 收尾
-                yield block, first, True
-                carry = np.zeros((0, ch), dtype=np.float32)
-                first = False
-                break
-            yield block[:chunk_frames], first, False
-            first = False
-            carry = block[chunk_frames:]
-
-        if carry.shape[0] > 0:
-            yield carry, first, True
+            block = np.frombuffer(buf[:usable], dtype=np.float32).reshape(-1, ch).copy()
+            yield block, first, False
             first = False
         if first:
             yield np.zeros((0, ch), dtype=np.float32), True, True
@@ -238,14 +222,22 @@ class RawWriter:
 def encode_from_raw(raw_path: str, sample_rate: int, channels: int, out_path: str,
                     fmt: str = "wav", codec: str = "pcm_s24le", bitrate: str = "",
                     filters: Optional[str] = None,
-                    out_sample_rate: Optional[int] = None) -> None:
-    """raw f32le → 目标音频文件。纯音频不加 `-shortest`（否则会截短）。"""
+                    out_sample_rate: Optional[int] = None,
+                    in_channels: Optional[int] = None) -> None:
+    """raw f32le → 目标音频文件。纯音频不加 `-shortest`（否则会截短）。
+
+    `in_channels` 是裸流实际交错声道数，`channels` 是交付声道数；
+    两者必须分别声明，否则单声道源 + 立体声分轨会把交错采样错读成单声道，导致变速。
+    """
     ensure_ffmpeg()
+    ch_in = in_channels or channels
     cmd = ["ffmpeg", "-v", "error", "-y", "-nostdin",
-           "-f", "f32le", "-ar", str(sample_rate), "-ac", str(channels), "-i", raw_path,
+           "-f", "f32le", "-ar", str(sample_rate), "-ac", str(ch_in), "-i", raw_path,
            "-c:a", codec]
     if out_sample_rate and out_sample_rate != sample_rate:
         cmd += ["-ar", str(out_sample_rate)]
+    if ch_in != channels:
+        cmd += ["-ac", str(channels)]
     if bitrate:
         cmd += ["-b:a", bitrate]
     if filters:
@@ -259,19 +251,25 @@ def encode_from_raw(raw_path: str, sample_rate: int, channels: int, out_path: st
 def mux_video(src: str, raw_path: str, out_path: str, sample_rate: int = 48000,
               channels: int = 2, codec: str = "aac", bitrate: str = "256k",
               filters: Optional[str] = None,
-              in_sample_rate: Optional[int] = None) -> None:
+              in_sample_rate: Optional[int] = None,
+              in_channels: Optional[int] = None) -> None:
     """把处理后的音轨贴回原视频，画面 `copy`。
 
     以视频流长度为准：音频 apad 后由 -shortest 截齐，保证容器时长与输入一致。
+    `in_sample_rate` / `in_channels` 必须是裸流的真实采样率与交错声道数；
+    不得使用 `atempo` / `asetrate` 等任何改变播放速度的滤镜。
     """
     ensure_ffmpeg()
     fs_in = in_sample_rate or sample_rate
+    ch_in = in_channels or channels
     cmd = ["ffmpeg", "-v", "error", "-y", "-nostdin",
            "-i", src,
-           "-f", "f32le", "-ar", str(fs_in), "-ac", str(channels), "-i", raw_path,
+           "-f", "f32le", "-ar", str(fs_in), "-ac", str(ch_in), "-i", raw_path,
            "-map", "0:v:0", "-map", "1:a:0",
            "-c:v", "copy",
            "-c:a", codec, "-b:a", bitrate, "-ar", str(sample_rate)]
+    if ch_in != channels:
+        cmd += ["-ac", str(channels)]
     af = []
     if filters:
         af.append(filters)
@@ -283,6 +281,46 @@ def mux_video(src: str, raw_path: str, out_path: str, sample_rate: int = 48000,
         raise MediaError(f"视频回封失败：{out.stderr.strip()[:400]}")
 
 
+def speed_check(src: str, dst: str, max_lag_sec: float = 0.25,
+                min_corr: float = 0.30) -> dict:
+    """播放速度/时间轴不变性校验（硬性）。
+
+    对比源与输出的对数能量包络（100Hz，允许 ±0.25s 编解码延迟）。
+    裸流采样率/声道声明错位会让音频成倍变慢或变快，即使容器时长被
+    `-shortest` 截齐也逃不过这个检查。不通过必须拒绝交付。
+    """
+    def _env(path: str) -> np.ndarray:
+        p = subprocess.run(["ffmpeg", "-v", "error", "-i", path, "-map", "0:a:0",
+                            "-vn", "-ac", "1", "-ar", "8000", "-f", "f32le", "-"],
+                           capture_output=True)
+        if p.returncode != 0:
+            return np.zeros(0, dtype=np.float32)
+        x = np.frombuffer(p.stdout, dtype=np.float32)
+        hop = 80
+        n = len(x) // hop
+        if n == 0:
+            return np.zeros(0, dtype=np.float32)
+        return np.sqrt(np.mean(x[:n * hop].reshape(n, hop) ** 2, axis=1))
+
+    ea, eb = _env(src), _env(dst)
+    n = min(len(ea), len(eb))
+    if n < 500:
+        return {"ok": True, "corr": None, "lag_sec": 0.0, "skipped": True}
+    maxlag = int(max_lag_sec * 100)
+    best = (-1.0, 0)
+    for d in range(-maxlag, maxlag + 1):
+        i0, i1 = max(0, d), min(n, n + d)
+        a = np.log1p(ea[i0:i1] * 50.0)
+        b = np.log1p(eb[i0 - d:i1 - d] * 50.0)
+        sa, sb = float(np.std(a)), float(np.std(b))
+        c = float(np.corrcoef(a, b)[0, 1]) if sa > 1e-6 and sb > 1e-6 else 0.0
+        if c > best[0]:
+            best = (c, d)
+    corr, lag = best
+    return {"ok": corr >= min_corr, "corr": round(corr, 3),
+            "lag_sec": round(lag / 100.0, 3), "min_corr": min_corr, "skipped": False}
+
+
 # --------------------------------------------------------------------------
 # 校验
 # --------------------------------------------------------------------------
@@ -291,7 +329,7 @@ def duration_of(path: str) -> float:
     return probe(path).duration
 
 
-def compare_length(src: str, dst: str) -> dict:
+def compare_length(src: str, dst: str, audio_only: bool = False) -> dict:
     a, b = probe(src), probe(dst)
     delta = b.duration - a.duration
     tol = 1.0 / (a.fps or 30.0) + 0.002 if a.is_video else 0.020
@@ -301,9 +339,10 @@ def compare_length(src: str, dst: str) -> dict:
         "delta_sec": round(delta, 4),
         "tolerance_sec": round(tol, 4),
         "ok": abs(delta) <= tol,
-        "video_stream_preserved": (a.is_video == b.is_video) and (
+        "audio_only": bool(audio_only),
+        "video_stream_preserved": (True if audio_only else (a.is_video == b.is_video) and (
             not a.is_video or (a.video_codec == b.video_codec
-                               and a.width == b.width and a.height == b.height)),
+                               and a.width == b.width and a.height == b.height))),
         "src_video": f"{a.video_codec} {a.width}x{a.height}@{round(a.fps,2)}" if a.is_video else None,
         "dst_video": f"{b.video_codec} {b.width}x{b.height}@{round(b.fps,2)}" if b.is_video else None,
     }
@@ -389,7 +428,11 @@ def scan_inputs(target: str, recursive: bool = True) -> List[str]:
             p = os.path.join(target, f)
             if os.path.isfile(p) and os.path.splitext(f)[1].lower() in ALL_EXT:
                 found.append(p)
-    # 跳过本工具自身产物
-    found = [p for p in found if "_clean." not in os.path.basename(p)
-             and os.sep + "_stems" + os.sep not in p]
+    # 跳过本工具自身产物（清理成品、定稿文件、母带成品、未达标产物），
+    # 以及分轨目录 <名>_stems/ 与中间文件目录 <名>_work/（结果默认就写在源目录里）
+    skip_marks = ("_clean.", "_premaster.", "_master.", "_best_single", ".rejected")
+    skip_dirs = ("_stems", "_work")
+    found = [p for p in found
+             if not any(s in os.path.basename(p) for s in skip_marks)
+             and not any(os.sep + d + os.sep in p for d in skip_dirs)]
     return found

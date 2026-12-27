@@ -1,10 +1,18 @@
 """处理管线：把 ProcessPlan 落到样本上，输出等长音频 / 视频。
 
-处理顺序（与 references/mixing-playbook.md §4 一致，但有一步微调）
-------------------------------------------------------------------
-    gate(降噪, 用原始噪声轮廓) → HPF/hum/共振陷波 → 平衡 EQ
-    → 动态 EQ → 段落动态均衡(时变 EQ) → M/S 低频单声道化 → 恒定增益
-    → 静音 → 限幅编码
+处理顺序（与 references/mixing-playbook.md §4 一致）
+--------------------------------------------------
+    gate(降噪, 用原始噪声轮廓) → 去混响 → 下扩展器 → HPF/hum/共振陷波 → 平衡 EQ
+    → 动态 EQ → 段落动态均衡(时变 EQ) → M/S 低频单声道化
+    → 静音（头尾/整段归零）
+    → 混音空间（极轻混响 + 立体声宽度）
+    → 〔母带阶段，见 ac_core/master.py〕母线压缩 → 响度定标 → 真峰值限幅 → 编码
+
+两条不可颠倒的边界：
+  1. **静音必须在空间处理之前**：混响延迟线一旦吃进头尾讲话，它的尾巴
+     （RT 约 0.6–0.8s）会漏进相邻的演奏段 —— 等于空间处理吃到了没清理完的信号。
+  2. **渲染链不做整体增益、不做限幅**：那是母带阶段的事，且必须落在最终交付文件上。
+     渲染产物是"已定稿的混音"，母带可以基于它独立重跑（换响度目标不必重跑分轨）。
 
 为什么 gate 在 EQ 之前：噪声轮廓是从**原始**信号测出来的。若先 EQ 再 gate，
 被提升过的频段在 mask 里已经"更响"，会误判为信号而放过噪声；
@@ -26,7 +34,7 @@ from typing import Dict, List, Optional, Tuple
 import numpy as np
 from scipy import signal as ss
 
-from . import dsp, media
+from . import dsp, master, media
 from .analyze import Diagnosis
 from .sections import gains_for_block
 from .dsp import EQNode
@@ -85,8 +93,8 @@ class _ChainCtx:
         # 下扩展器：包络状态跨块延续（否则块边界会"重新从 0 起步"产生抽吸）
         self.expander_state = dsp.ExpanderState(ch) if plan.expander_enable else None
 
-        # 母带 glue 混响：延迟线状态跨块延续
-        self.reverb_state = dsp.ReverbState(ch) if plan.master_enable else None
+        # 混音空间（混响）：延迟线状态跨块延续
+        self.reverb_state = dsp.ReverbState(ch) if plan.mix_space_enable else None
 
 
 def _notch_q(freq: float, fs: int) -> float:
@@ -155,18 +163,22 @@ def process_block(block: np.ndarray, ctx: _ChainCtx, prof: Optional[np.ndarray],
     if plan.mono_bass_below > 0:
         y = _mono_bass(y, ctx)
 
-    # 5) 恒定增益
+    # 5) 静音（按全局样本位置，带淡变）
+    #    **必须在空间处理之前**：混响延迟线一旦吃进头尾讲话/调试声，
+    #    它的尾巴（RT 约 0.6–0.8s）会漏进相邻的演奏段，等于"母带/空间处理
+    #    吃到了没清理完的信号"。先静音，延迟线里就只有该留的内容。
+    y = _apply_block_mute(y, fs, plan, start_sample)
+
+    # 6) 混音空间：极轻混响 + 立体声宽度（属于混音，不属于母带）
+    if ctx.reverb_state is not None and plan.mix_space_enable:
+        y = dsp.glue_reverb(y, fs, ctx.reverb_state, wet_db=plan.mix_reverb_wet_db)
+        if plan.mix_width > 0:
+            y = dsp.stereo_width(y, width=plan.mix_width)
+
+    # 7) 恒定增益：默认不施加（gain=0）。整体增益统一由母带阶段在交付文件上做，
+    #    避免"渲染里补一次、编码时再补一次"两处增益互相干扰。
     if abs(gain) > 1e-6:
         y = (y * (10 ** (gain / 20.0))).astype(np.float32)
-
-    # 5.5) 母带：glue 混响 + 立体声宽度（最后的收尾关，增益之后、静音之前）
-    if ctx.reverb_state is not None and plan.master_enable:
-        y = dsp.glue_reverb(y, fs, ctx.reverb_state, wet_db=plan.master_glue_wet_db)
-        if plan.master_width > 0:
-            y = dsp.stereo_width(y, width=plan.master_width)
-
-    # 6) 静音（按全局样本位置，带淡变）
-    y = _apply_block_mute(y, fs, plan, start_sample)
     return y
 
 
@@ -233,30 +245,41 @@ def _dereverb(x: np.ndarray, fs: int, amount: float = 0.35,
 # --------------------------------------------------------------------------
 
 def render_tier0(src: str, diag: Diagnosis, plan: ProcessPlan, raw_path: str,
-                 chunk_sec: float = 30.0) -> dict:
+                 chunk_sec: float = 30.0, apply_bus_gain: bool = False) -> dict:
     fs, ch = diag.sample_rate, diag.channels
     ctx = _ChainCtx(plan, diag, fs, ch)
     writer = media.RawWriter(raw_path, ch)
     t0 = time.time()
     total = 0
+    gain = plan.gain_db if apply_bus_gain else 0.0
     try:
         for block, _first, _last in media.iter_audio(src, fs, ch, chunk_sec=chunk_sec):
             if block.shape[0] == 0:
                 continue
-            y = process_block(block, ctx, diag.noise_prof, writer.samples, plan.gain_db)
+            y = process_block(block, ctx, diag.noise_prof, writer.samples, gain)
             writer.write(y)
             total += y.shape[0]
     finally:
         writer.close()
-    return {"rendered_samples": total, "seconds": round(time.time() - t0, 2)}
+    return {"rendered_samples": total, "rendered_frames": total,
+            "raw_sample_rate": fs, "raw_channels": ch,
+            "seconds": round(time.time() - t0, 2)}
 
 
 # --------------------------------------------------------------------------
 # 分轨路径（Tier 1）
 # --------------------------------------------------------------------------
 
-DEMUCS_MODEL = "htdemucs_6s"
+# 默认六分轨模型：BS-RoFormer bs_6stem_fixed（比 htdemucs_6s 精度更高）
+# 保留 DEMUCS_MODEL 名称以兼容旧引用；htdemucs_6s 仍可作为回退模型显式指定
+DEMUCS_MODEL = "bs_6stem_fixed"
 DEMUCS_STEMS = ["drums", "bass", "other", "vocals", "guitar", "piano"]
+
+
+def separator_available() -> bool:
+    """至少有一个 6 分轨后端可用（BS-RoFormer 或 demucs）。"""
+    from . import bs_roformer
+    return bs_roformer.backend_available() or find_demucs() is not None
 
 
 def find_demucs() -> Optional[List[str]]:
@@ -288,10 +311,19 @@ def separate(src: str, out_dir: str, model: str = DEMUCS_MODEL,
              two_stems: Optional[str] = None, device: str = "auto",
              progress=None) -> Dict[str, str]:
     """跑分轨，返回 {stem_name: wav_path}。首次运行会自动下载模型。"""
+    from . import bs_roformer
+    if bs_roformer.is_bs6_model(model):
+        try:
+            return bs_roformer.run_cli(src, out_dir, model=model,
+                                       two_stems=two_stems, device=device,
+                                       progress=progress)
+        except Exception as e:
+            raise media.MediaError(f"BS-RoFormer 分轨失败：{e}") from e
+
     cmd_prefix = find_demucs()
     if not cmd_prefix:
         raise media.MediaError(
-            "未找到 demucs。请先运行 scripts/bootstrap.sh 安装分轨环境，"
+            "未找到可用的分轨后端。请先运行 scripts/bootstrap.sh 安装分轨环境，"
             "或设置 AUDIOCLEAN_DEMUCS 指向 demucs 可执行文件。")
 
     os.makedirs(out_dir, exist_ok=True)
@@ -367,7 +399,8 @@ def _apply_block_mute(y: np.ndarray, fs: int, plan: ProcessPlan, start_sample: i
 def render_stems(stems: Dict[str, str], diag: Diagnosis, plan: ProcessPlan,
                  raw_path: str, stems_weight: float = 0.85,
                  chunk_sec: float = 20.0,
-                 profiles: Optional[Dict[str, object]] = None) -> dict:
+                 profiles: Optional[Dict[str, object]] = None,
+                 apply_bus_gain: bool = False) -> dict:
     """逐轨处理 → 逐块加权重混 → 总线平衡 → 写 raw。
 
     三层分工（曾经踩过的坑：分轨路径只做各轨 EQ，结果整体比 Tier0 还暗，
@@ -375,7 +408,9 @@ def render_stems(stems: Dict[str, str], diag: Diagnosis, plan: ProcessPlan,
 
       保底层  original × (1-w)  : gate + 卫兵链（高通/hum/共振）
       分轨层  Σ stem × w        : gate + 卫兵链 + 该乐器音色 EQ + 该轨电平
-      总线    混音后一次过       : 全局平衡 EQ + 动态 EQ + 低频单声道化 + 总增益
+      总线    混音后一次过       : 全局平衡 EQ + 动态 EQ + 低频单声道化 + 整段归零
+                                  + 混音空间（混响/宽度）
+      母带    交付文件上一次过   : 母线压缩 + 响度定标 + 真峰值限幅（ac_core/master.py）
 
     逐轨的降噪强度、噪声轮廓、工频陷波若来自 `profiles`（逐轨分析），
     就用该轨自己的实测值：噪声在 drums 轨和 vocals 轨是不一样的，
@@ -399,7 +434,10 @@ def render_stems(stems: Dict[str, str], diag: Diagnosis, plan: ProcessPlan,
         sub = ProcessPlan(
             eq=[],                       # 全局平衡交给总线
             dynamic=[],
-            denoise=sp.denoise,
+            # 逐轨降噪必须受全局 --denoise 约束：低 SNR 素材里 vocals 轨
+            # 本身 SNR 低会被算到 0.70，若不受控会把演奏一起当噪声削掉。
+            denoise=(min(float(sp.denoise), float(plan.denoise) * 1.15)
+                     if plan.denoise > 0 else 0.0),
             denoise_floor=0.2,
             highpass=sp.hpf or plan.highpass,      # 卫兵：继承全局高通
             hum_notches=per_hum,                   # 卫兵：优先本轨实测的工频
@@ -412,6 +450,11 @@ def render_stems(stems: Dict[str, str], diag: Diagnosis, plan: ProcessPlan,
                           if name in ("vocals", "other") else []),
             mono_bass_below=0.0,
         )
+        # 人声单独混响：复用逐轨链的混音空间混响，只给 vocals 轨开，不加宽（防声像飘）
+        if name == "vocals" and getattr(plan, "vocal_reverb_wet_db", 0.0) < 0:
+            sub.mix_space_enable = True
+            sub.mix_reverb_wet_db = float(plan.vocal_reverb_wet_db)
+            sub.mix_width = 0.0
         chains[name] = _ChainCtx(sub, diag, fs, ch, tone_eq=list(sp.eq))
 
     # 保底层：gate + 卫兵链（不做音色/平衡，避免与总线重复）
@@ -425,6 +468,9 @@ def render_stems(stems: Dict[str, str], diag: Diagnosis, plan: ProcessPlan,
         mute_regions=list(plan.voice_regions),
     )
     base_ctx = _ChainCtx(base_plan, diag, fs, ch)
+
+    # 人声轨独立压缩：跨块延续包络，只作用于 vocals 轨，乐器动态不动
+    vcomp_state = dsp.VocalCompState() if plan.vocal_comp else None
 
     # 总线：全局平衡 + 动态 + 单声道化 + 总增益
     bus_ctx = _ChainCtx(plan, diag, fs, ch)
@@ -476,6 +522,9 @@ def render_stems(stems: Dict[str, str], diag: Diagnosis, plan: ProcessPlan,
                 ys, ctx.tone_zi = dsp.apply_sos(ys, ctx.tone_sos, ctx.tone_zi)
                 if abs(ctx.plan.gain_db) > 1e-6:
                     ys = (ys * (10 ** (ctx.plan.gain_db / 20.0))).astype(np.float32)
+                # 人声单独压缩：压住忽大忽小的唱声并用 makeup 抬响度，乐器轨不动
+                if name == "vocals" and vcomp_state is not None:
+                    ys = dsp.vocal_compressor(ys, fs, vcomp_state, **plan.vocal_comp)
                 # 人声轨的讲话段在这里被压掉；其它轨的 mute_regions 是空的。
                 # other 轨也要压：htdemucs 把"非演唱的说话"常常分到 other，
                 # 只压 vocals 会留下半个讲话。乐器 4 轨不动 → 音乐本体保留。
@@ -505,23 +554,29 @@ def render_stems(stems: Dict[str, str], diag: Diagnosis, plan: ProcessPlan,
             acc = _tone_tv(acc, fs, plan.dynamic_tone, written)
             if plan.mono_bass_below > 0:
                 acc = _mono_bass(acc, bus_ctx)
-            if abs(plan.gain_db) > 1e-6:
+
+            # 整段归零必须在混音空间**之前**：否则混响延迟线会吃进讲话，
+            # 尾巴漏进相邻的演奏段。
+            acc = _apply_block_mute(acc, fs, plan, written)
+
+            # 混音空间（混响 + 宽度）只做在总线上：逐轨做会叠 6 倍
+            if bus_ctx.reverb_state is not None and plan.mix_space_enable:
+                acc = dsp.glue_reverb(acc, fs, bus_ctx.reverb_state,
+                                      wet_db=plan.mix_reverb_wet_db)
+                if plan.mix_width > 0:
+                    acc = dsp.stereo_width(acc, width=plan.mix_width)
+
+            # 总线整体增益默认不施加：交给母带阶段在交付文件上做
+            if apply_bus_gain and abs(plan.gain_db) > 1e-6:
                 acc = (acc * (10 ** (plan.gain_db / 20.0))).astype(np.float32)
 
-            # 母带 glue 混响 + 立体声宽度：只做在总线上（收尾关，逐轨做会叠 6 倍）
-            if bus_ctx.reverb_state is not None and plan.master_enable:
-                acc = dsp.glue_reverb(acc, fs, bus_ctx.reverb_state,
-                                      wet_db=plan.master_glue_wet_db)
-                if plan.master_width > 0:
-                    acc = dsp.stereo_width(acc, width=plan.master_width)
-
-            acc = _apply_block_mute(acc, fs, plan, written)
             writer.write(acc)
             written += acc.shape[0]
     finally:
         writer.close()
-    return {"rendered_samples": written, "seconds": round(time.time() - t0, 2),
-            "stem_weight": w, "raw_sample_rate": fs}
+    return {"rendered_samples": written, "rendered_frames": written,
+            "raw_sample_rate": fs, "raw_channels": ch,
+            "seconds": round(time.time() - t0, 2), "stem_weight": w}
 
 
 def _stem_noise_profile(path: str, fs: int, ch: int) -> Optional[np.ndarray]:
@@ -537,44 +592,84 @@ def _stem_noise_profile(path: str, fs: int, ch: int) -> Optional[np.ndarray]:
 # 编码 / 回封
 # --------------------------------------------------------------------------
 
-def limiter_filter(true_peak_dbtp: float) -> str:
-    lin = 10 ** (true_peak_dbtp / 20.0)
-    # alimiter 用线性 limit；level=false 保证不额外做自动增益
-    return f"alimiter=limit={lin:.6f}:attack=5:release=50:level=false"
+def write_premaster(raw_path: str, out_path: str, sample_rate: int, channels: int) -> str:
+    """把渲染出的裸流落成「已定稿的混音」文件（float WAV，不做任何 DSP）。
+
+    为什么必须用 float：清理后的信号还没做响度定标，峰值可能超过 0dBFS；
+    写 24bit 整型会在这里就削波，母带阶段再也修不回来。float32 保留余量，
+    响度与真峰值全部留给母带在交付文件上处理。
+    """
+    os.makedirs(os.path.dirname(os.path.abspath(out_path)) or ".", exist_ok=True)
+    cmd = ["ffmpeg", "-v", "error", "-y", "-nostdin",
+           "-f", "f32le", "-ar", str(sample_rate), "-ac", str(channels), "-i", raw_path,
+           "-c:a", "pcm_f32le", out_path]
+    out = subprocess.run(cmd, capture_output=True, text=True)
+    if out.returncode != 0:
+        raise media.MediaError(f"写定稿文件失败：{out.stderr.strip()[:400]}")
+    return out_path
 
 
 def finalize(src: str, raw_path: str, out_path: str, diag: Diagnosis,
              plan: ProcessPlan, raw_sample_rate: Optional[int] = None,
+             raw_channels: Optional[int] = None,
+             expected_frames: Optional[int] = None,
+             audio_only: bool = False,
              audio_codec: str = "aac", audio_bitrate: str = "256k",
-             extra_gain_db: float = 0.0) -> None:
-    """编码 / 回封。raw 可能是 44.1k（demucs 输出），统一重采样到交付采样率。
+             extra_gain_db: float = 0.0,
+             spec: Optional["master.MasterSpec"] = None,
+             premaster_path: Optional[str] = None,
+             log=None) -> dict:
+    """渲染裸流 → 定稿文件 → 母带（落在交付文件上）→ 速度校验。
 
-    `extra_gain_db` 是第二遍响度校正量（EQ 会改变整体能量，一次算不准）。
-    注意：重采样改变样本数，但**时长不变**（这是长度契约的实质）。
+    硬性契约（禁止变速）：
+      * 裸流帧数 = 渲染帧数，按 (raw_sample_rate, raw_channels) 交错读取；
+      * 只做等时长重采样，严禁 `atempo` / `asetrate` / `rubberband`；
+      * 母带的增益、限幅与测量**全部在输出文件上完成**（交付后不再有 DSP）；
+      * 编码后跑 `speed_check`，时间轴/播放速度异常时直接拒绝交付。
     """
-    os.makedirs(os.path.dirname(out_path) or ".", exist_ok=True)
     fs_in = raw_sample_rate or diag.sample_rate
-    fs_out = diag.sample_rate
-    ch = diag.channels
-    parts = []
-    if fs_in != fs_out:
-        parts.append(f"aresample={fs_out}")
-    if abs(extra_gain_db) > 0.05:
-        parts.append(f"volume={extra_gain_db:.2f}dB")
-    parts.append(limiter_filter(plan.true_peak_limit))
-    filt = ",".join(parts)
+    ch_in = raw_channels or diag.channels
+    if expected_frames is not None:
+        actual_frames = os.path.getsize(raw_path) // (4 * ch_in)
+        if abs(actual_frames - expected_frames) > max(2, int(0.001 * expected_frames)):
+            raise media.MediaError(
+                f"裸流帧数契约失败：渲染 {expected_frames} 帧，但按 {fs_in}Hz/{ch_in}ch "
+                f"解读为 {actual_frames} 帧（差 {actual_frames - expected_frames}）。"
+                "采样率或声道声明与实际写入不一致会改变播放速度，已中止交付。")
 
-    if diag.info.is_video:
-        media.mux_video(src, raw_path, out_path, sample_rate=fs_out, channels=ch,
-                        in_sample_rate=fs_in,
-                        codec=audio_codec if audio_codec in ("aac", "libopus", "mp3") else "aac",
-                        bitrate=audio_bitrate, filters=filt)
-    else:
-        ext = os.path.splitext(out_path)[1].lower()
-        codec, br = ("pcm_s24le", "") if ext == ".wav" else (
-            ("libmp3lame", "320k") if ext == ".mp3" else ("flac", ""))
-        media.encode_from_raw(raw_path, fs_in, ch, out_path, codec=codec,
-                              bitrate=br, filters=filt, out_sample_rate=fs_out)
+    tmpdir = None
+    if premaster_path is None:
+        tmpdir = tempfile.mkdtemp(prefix="audioclean_pm_")
+        premaster_path = os.path.join(tmpdir, "premaster.wav")
+    try:
+        write_premaster(raw_path, premaster_path, fs_in, ch_in)
+
+        is_video_out = bool(diag.info.is_video) and not audio_only
+        if spec is None:
+            spec = master.MasterSpec(
+                target_lufs=plan.target_lufs,
+                true_peak_dbtp=plan.true_peak_limit,
+                comp=(plan.master_comp if plan.master_enable else "off"))
+        codec, br = master.codec_for(out_path, video=is_video_out,
+                                     audio_codec=audio_codec, audio_bitrate=audio_bitrate)
+        res = master.run_master(
+            premaster_path, out_path, spec,
+            sample_rate=diag.sample_rate, channels=diag.channels,
+            codec=codec, bitrate=br,
+            video=(src if is_video_out else None),
+            extra_gain_db=extra_gain_db, log=log)
+    finally:
+        if tmpdir:
+            shutil.rmtree(tmpdir, ignore_errors=True)
+
+    chk = media.speed_check(src, out_path)
+    if not chk["ok"]:
+        raise media.MediaError(
+            f"播放速度/时间轴校验失败：包络相关 {chk['corr']} < {chk['min_corr']}"
+            f"（偏移 {chk['lag_sec']:+.2f}s）。为避免交付变速音频，已中止本次输出。")
+    res["speed_check"] = chk
+    res["premaster"] = premaster_path
+    return res
 
 
 def measure_output(path: str) -> dict:

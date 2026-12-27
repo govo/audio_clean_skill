@@ -1,0 +1,845 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>band-live-audio-cleaner · SKILL 处理流程</title>
+<style>
+:root{
+  --bg:#f6f7f9; --panel:#ffffff; --ink:#1b2028; --ink-2:#4a5462; --ink-3:#7b8696;
+  --line:#e2e6ec; --line-2:#cfd6df;
+  --brand:#2f6fed; --brand-soft:#eaf1ff;
+  --a:#2f6fed; --b:#0f9d76; --c:#b06cf0; --e:#e8833a; --d:#d9488a;
+  --warn:#c2410c; --warn-soft:#fff4ec; --ok:#0f7b55; --ok-soft:#e9f7f1;
+  --code-bg:#f2f4f7; --shadow:0 1px 2px rgba(16,24,40,.06),0 8px 24px rgba(16,24,40,.06);
+  --mono:ui-monospace,SFMono-Regular,"SF Mono",Menlo,Consolas,"Liberation Mono",monospace;
+  --sans:-apple-system,BlinkMacSystemFont,"PingFang SC","Hiragino Sans GB","Microsoft YaHei",system-ui,sans-serif;
+}
+@media (prefers-color-scheme:dark){
+  :root{
+    --bg:#14171c; --panel:#1b1f26; --ink:#e8ecf2; --ink-2:#b3bcc9; --ink-3:#8792a2;
+    --line:#2a303a; --line-2:#39414d;
+    --brand:#6b9bff; --brand-soft:#1f2a41;
+    --a:#6b9bff; --b:#3ecf9e; --c:#c08cff; --e:#f0a25e; --d:#f07aa8;
+    --warn:#f59e6c; --warn-soft:#2e221a; --ok:#4cc79a; --ok-soft:#172a23;
+    --code-bg:#222730; --shadow:0 1px 2px rgba(0,0,0,.3),0 8px 24px rgba(0,0,0,.28);
+  }
+}
+*{box-sizing:border-box}
+html,body{margin:0;padding:0}
+body{background:var(--bg);color:var(--ink);font-family:var(--sans);font-size:15px;line-height:1.65;-webkit-font-smoothing:antialiased}
+a{color:var(--brand);text-decoration:none}
+a:hover{text-decoration:underline}
+.wrap{max-width:1120px;margin:0 auto;padding:0 20px 80px}
+
+/* header */
+header.top{background:var(--panel);border-bottom:1px solid var(--line);position:sticky;top:0;z-index:20}
+.top-in{max-width:1120px;margin:0 auto;padding:14px 20px;display:flex;align-items:center;gap:14px;flex-wrap:wrap}
+.top h1{font-size:17px;margin:0;font-weight:650;letter-spacing:.2px}
+.top .sub{color:var(--ink-3);font-size:13px}
+.top nav{margin-left:auto;display:flex;gap:6px;flex-wrap:wrap}
+.top nav a{font-size:13px;color:var(--ink-2);padding:5px 10px;border-radius:999px;border:1px solid transparent}
+.top nav a:hover{background:var(--brand-soft);color:var(--brand);text-decoration:none}
+
+/* hero */
+.hero{padding:34px 0 8px}
+.hero h2{font-size:28px;margin:0 0 10px;letter-spacing:-.3px}
+.hero p{margin:0 0 8px;color:var(--ink-2);max-width:76ch}
+.pill-row{display:flex;gap:8px;flex-wrap:wrap;margin-top:14px}
+.pill{font-size:12.5px;padding:4px 10px;border-radius:999px;background:var(--panel);border:1px solid var(--line);color:var(--ink-2)}
+.pill b{color:var(--ink)}
+
+/* sections */
+section{margin-top:38px}
+h3.sec{font-size:19px;margin:0 0 6px;display:flex;align-items:center;gap:9px}
+h3.sec .no{font-size:12px;font-weight:700;color:#fff;background:var(--ink-2);width:22px;height:22px;border-radius:6px;display:inline-flex;align-items:center;justify-content:center}
+.sec-desc{color:var(--ink-3);font-size:13.5px;margin:0 0 14px}
+h4{font-size:15px;margin:22px 0 8px}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:18px;box-shadow:var(--shadow)}
+.card + .card{margin-top:12px}
+.grid{display:grid;gap:12px}
+.g2{grid-template-columns:repeat(auto-fit,minmax(300px,1fr))}
+.g3{grid-template-columns:repeat(auto-fit,minmax(230px,1fr))}
+
+/* mainline cards */
+.ml{background:var(--panel);border:1px solid var(--line);border-left:4px solid var(--c);border-radius:12px;padding:16px;box-shadow:var(--shadow);cursor:pointer;transition:transform .12s,box-shadow .12s}
+.ml:hover{transform:translateY(-2px)}
+.ml[data-ml=A]{border-left-color:var(--a)} .ml[data-ml=B]{border-left-color:var(--b)}
+.ml[data-ml=C]{border-left-color:var(--c)} .ml[data-ml=E]{border-left-color:var(--e)}
+.ml[data-ml=D]{border-left-color:var(--d)}
+.ml .tag{display:inline-flex;align-items:center;gap:6px;font-size:12px;font-weight:700;color:var(--ink-3);letter-spacing:.4px}
+.ml h5{margin:4px 0 8px;font-size:16px}
+.ml ul{margin:0;padding-left:18px;color:var(--ink-2);font-size:13.5px}
+.ml .go{margin-top:10px;font-size:12.5px;color:var(--brand)}
+
+/* table */
+table{width:100%;border-collapse:collapse;font-size:13.5px;background:var(--panel);border-radius:12px;overflow:hidden;border:1px solid var(--line)}
+th,td{padding:10px 12px;text-align:left;border-bottom:1px solid var(--line);vertical-align:top}
+th{background:var(--code-bg);font-weight:650;font-size:12.5px;color:var(--ink-2);white-space:nowrap}
+tr:last-child td{border-bottom:none}
+td code{white-space:nowrap}
+.tbl-wrap{overflow-x:auto;border-radius:12px}
+
+/* steps */
+.steps{position:relative;margin:0;padding:0;list-style:none}
+.step{position:relative;padding:0 0 18px 38px}
+.step:before{content:"";position:absolute;left:11px;top:26px;bottom:0;width:2px;background:var(--line)}
+.step:last-child:before{display:none}
+.step .dot{position:absolute;left:0;top:2px;width:24px;height:24px;border-radius:50%;background:var(--panel);border:2px solid var(--brand);color:var(--brand);font-size:12px;font-weight:700;display:flex;align-items:center;justify-content:center}
+.step .st-h{font-weight:650;margin:0 0 4px}
+.step .st-b{color:var(--ink-2);font-size:14px}
+.step .st-b p{margin:6px 0}
+
+/* code */
+pre{background:var(--code-bg);border:1px solid var(--line);border-radius:10px;padding:12px 14px;overflow-x:auto;margin:8px 0;font-family:var(--mono);font-size:12.5px;line-height:1.6}
+code{font-family:var(--mono);font-size:12.5px;background:var(--code-bg);padding:1px 5px;border-radius:5px;border:1px solid var(--line)}
+pre code{background:none;border:none;padding:0}
+.cmd{position:relative}
+.copy{position:absolute;top:8px;right:8px;font-size:11.5px;padding:3px 8px;border-radius:6px;border:1px solid var(--line-2);background:var(--panel);color:var(--ink-2);cursor:pointer}
+.copy:hover{border-color:var(--brand);color:var(--brand)}
+
+/* pipeline chain */
+.chain{display:flex;align-items:stretch;gap:8px;flex-wrap:wrap;margin:10px 0}
+.stage{border:1px solid var(--line);border-radius:10px;padding:10px 12px;background:var(--panel);min-width:190px;flex:1 1 210px}
+.stage .sn{font-size:11.5px;font-weight:700;letter-spacing:.5px;margin-bottom:4px}
+.stage ol{margin:6px 0 0;padding-left:18px;font-size:13px;color:var(--ink-2)}
+.stage.clean{border-top:3px solid var(--a)} .stage.clean .sn{color:var(--a)}
+.stage.mix{border-top:3px solid var(--b)} .stage.mix .sn{color:var(--b)}
+.stage.master{border-top:3px solid var(--c)} .stage.master .sn{color:var(--c)}
+.arrow{align-self:center;color:var(--ink-3);font-size:18px;padding:0 2px}
+
+/* notes */
+.note{border-radius:10px;padding:12px 14px;font-size:13.5px;border:1px solid var(--line);background:var(--panel)}
+.note.warn{background:var(--warn-soft);border-color:color-mix(in srgb,var(--warn) 30%,transparent)}
+.note.ok{background:var(--ok-soft);border-color:color-mix(in srgb,var(--ok) 30%,transparent)}
+.note b{color:var(--ink)}
+.note .nt{font-weight:700;display:block;margin-bottom:4px;color:var(--warn)}
+.note.ok .nt{color:var(--ok)}
+
+/* tabs */
+.tabs{display:flex;gap:6px;flex-wrap:wrap;border-bottom:1px solid var(--line);margin-bottom:16px}
+.tab{font-size:13.5px;padding:8px 14px;border:1px solid transparent;border-bottom:none;border-radius:10px 10px 0 0;cursor:pointer;color:var(--ink-2);background:none;font-family:inherit}
+.tab:hover{color:var(--ink)}
+.tab.on{background:var(--panel);border-color:var(--line);color:var(--ink);font-weight:650;margin-bottom:-1px}
+.pane{display:none}
+.pane.on{display:block}
+
+/* decision chips */
+.chips{display:flex;gap:8px;flex-wrap:wrap;margin:6px 0 14px}
+.chip{font-size:13px;padding:6px 12px;border-radius:999px;border:1px solid var(--line-2);background:var(--panel);color:var(--ink-2);cursor:pointer;font-family:inherit}
+.chip:hover{border-color:var(--brand);color:var(--brand)}
+.chip.on{background:var(--brand);border-color:var(--brand);color:#fff}
+.answer{border:1px dashed var(--line-2);border-radius:10px;padding:14px;background:var(--panel);font-size:14px}
+.answer .ah{font-weight:650;margin-bottom:6px}
+.answer .why{color:var(--ink-3);font-size:13px;margin-top:8px}
+
+/* file tree */
+.tree{font-family:var(--mono);font-size:12.5px;background:var(--code-bg);border:1px solid var(--line);border-radius:10px;padding:14px;white-space:pre;overflow-x:auto;line-height:1.75}
+
+/* rules */
+ol.rules{margin:0;padding-left:20px}
+ol.rules li{margin-bottom:9px;color:var(--ink-2)}
+ol.rules li b{color:var(--ink)}
+details{border:1px solid var(--line);border-radius:10px;background:var(--panel);padding:0;margin-top:10px}
+details > summary{cursor:pointer;padding:11px 14px;font-weight:600;font-size:14px;list-style:none}
+details > summary::-webkit-details-marker{display:none}
+details > summary:before{content:"▸ ";color:var(--ink-3)}
+details[open] > summary:before{content:"▾ "}
+details .dbody{padding:0 14px 14px;font-size:14px;color:var(--ink-2)}
+.kv{display:grid;grid-template-columns:150px 1fr;gap:6px 14px;font-size:13.5px}
+.kv dt{color:var(--ink-3)} .kv dd{margin:0}
+footer{margin-top:46px;padding-top:18px;border-top:1px solid var(--line);color:var(--ink-3);font-size:12.5px}
+@media (max-width:640px){ .hero h2{font-size:23px} .kv{grid-template-columns:1fr} }
+</style>
+</head>
+<body>
+
+<header class="top">
+  <div class="top-in">
+    <h1>band-live-audio-cleaner</h1>
+    <span class="sub">SKILL 处理流程图 · 五条主线</span>
+    <nav>
+      <a href="#route">选主线</a>
+      <a href="#A">主线 A</a>
+      <a href="#others">B / C / E / D</a>
+      <a href="#artifacts">产物</a>
+      <a href="#rules">硬规则</a>
+      <a href="#cmd">命令</a>
+    </nav>
+  </div>
+</header>
+
+<div class="wrap">
+
+  <div class="hero">
+    <h2>先分清走哪条主线，再动手</h2>
+    <p>本 Skill 有 <b>五条独立主线</b>，一轮只走一条，绝不混用。每条主线的"改不改声音""能不能分轨""产出什么"都不同——先定性，再执行。</p>
+    <p>面向小白的总则：先用选择题确认主线，一次只问一个问题；涉及「哪段音频归哪个声部」必须先出<b>声部声明确认表</b>并等用户点头；开工先说清「做什么 / 产出什么类型 / 动哪些文件」；降级与没做到的事如实说明。</p>
+    <div class="pill-row">
+      <span class="pill">两条视频硬规则：<b>绝不变速</b> · <b>先音频后视频</b></span>
+      <span class="pill">长度契约：<b>样本数与原素材完全一致</b></span>
+      <span class="pill">交付门禁：<b>响度偏差 &gt; 0.6 LU 或真峰值超限 = 拒绝交付</b></span>
+      <span class="pill">产物：<b>默认全落源文件所在目录，一律保留</b></span>
+    </div>
+  </div>
+
+  <!-- ============ 路由 ============ -->
+  <section id="route">
+    <h3 class="sec"><span class="no">1</span>选主线（决策）</h3>
+    <p class="sec-desc">点下面的症状，看该走哪条主线；拿不准就运行 <code>python3 scripts/audioclean.py guide</code>，把 5 道选择题给用户回一个数字。</p>
+
+    <div class="chips" id="chips">
+      <button class="chip" data-k="a1">声音闷/轰/糊/刺/远</button>
+      <button class="chip" data-k="a2">有嗡嗡声、底噪、嘶声</button>
+      <button class="chip" data-k="a3">开场/结尾有人说话</button>
+      <button class="chip" data-k="b1">多机位 + 多条录音，要分清谁是谁</button>
+      <button class="chip" data-k="b2">明确说"不要音频处理，只要视频"</button>
+      <button class="chip" data-k="c1">同首歌多个源，要一条更好听的</button>
+      <button class="chip" data-k="e1">我指定哪段是鼓/贝斯/人声</button>
+      <button class="chip" data-k="d1">要给视频配歌词/字幕</button>
+    </div>
+
+    <div class="answer" id="answer">
+      <div class="ah">👆 点一个症状，这里给出对应主线与第一步。</div>
+      <div class="why">组合诉求的常见顺序：先 B（整理分组）→ 再 C 或 E（为某组做成品音频）→ 再 D（为该视频做歌词）。</div>
+    </div>
+
+    <h4>五条主线对照</h4>
+    <div class="tbl-wrap">
+      <table>
+        <thead><tr><th></th><th>A 音频清理</th><th>B 多素材整理</th><th>C 多源择优合成</th><th>E 指定声部合成</th><th>D 视频歌词</th></tr></thead>
+        <tbody>
+          <tr><th>场景</th><td>单条素材声音不好听</td><td>多机位+多条录音混着，要做剪辑</td><td>已对齐的同源多份音频，要一条更好听的</td><td>多段录音，用户指定哪段归哪个声部</td><td>给视频配歌词/字幕</td></tr>
+          <tr><th>核心</th><td>分轨 → 逐轨修复 → 重混</td><td>波峰对齐 → 定位歌曲 → 按歌裁切 → 统一命名</td><td>客观体检 → 择优单源/逐声部择优 → 母带</td><td>声明 → 确认表 → 按声部/比例混合 → 母带</td><td>用户歌词 → 搜真歌词 → 识别反查 → 全文识别</td></tr>
+          <tr><th>声音</th><td><b>要改</b>（这是目的）</td><td><b>绝对不改</b></td><td><b>要改</b></td><td><b>要改</b></td><td>不改声音，只出时间轴文本</td></tr>
+          <tr><th>分轨</th><td>常用</td><td><b>禁止</b></td><td>常用（逐声部择优）</td><td>不需要（除非底稿补缺声部）</td><td>不涉及</td></tr>
+          <tr><th>输出</th><td>与原素材严格等长</td><td>按歌裁短、去掉空白</td><td>一条成品音频（可附 A/B 对比）</td><td>一条成品音频 + 声明清单报告</td><td>LRC / SRT / ASS / TXT</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- ============ 主线 A ============ -->
+  <section id="A">
+    <h3 class="sec"><span class="no">2</span>主线 A：音频清理（主体）</h3>
+    <p class="sec-desc">核心立场：现场录音是「一次错误的混音结果」，要做的是一次可控的「重混音」——先拆解（分轨）→ 再逐个测量（逐轨分析）→ 再修复（逐轨处方）→ 再重组（重混），而不是在混合物上盲目加 EQ。<b>「分轨」和「逐轨分析」是两件事，缺一不可。</b></p>
+
+    <div class="card">
+      <ol class="steps">
+        <li class="step">
+          <span class="dot">0</span>
+          <div class="st-h">第 0 步 · 先问四件事（最重要，别跳）</div>
+          <div class="st-b">
+            <p>跑任何命令之前，用大白话一次问完，答不上来就跳过、绝不追问：</p>
+            <ol>
+              <li>「最困扰你的是哪种感觉？」闷/糊、轰隆隆、刺耳、嘶声、底噪、人声听不清、鼓不实、发远、没层次</li>
+              <li>「有没有必须去掉的内容？」开场说话、调试声、掌声、某段闲聊</li>
+              <li>「这条要发到哪里？」社交媒体 / 教学复盘 / 存档 / 自己听 → <code>--destination</code></li>
+              <li>「最后要不要做母带 Master？」<b>默认做</b>；只有明确说「只清理」才 <code>--master off</code></li>
+            </ol>
+            <p>再补一句录制背景（内容/怎么录/设备距离/环境/用途）→ <code>--context</code>。用户说「你看着办」就直接自动模式（<code>social + --master on</code>）。</p>
+            <div class="note warn" style="margin-top:8px">
+              <span class="nt">Master 硬规则</span>
+              母带 = <b>母线压缩 + 响度定标 + 真峰值限幅</b>，三者都落在<b>最终交付文件</b>上。母带里<b>不许做修复</b>（降噪/陷波/去混响/静音属于清理），<b>不许加空间</b>（混响与宽度属于混音）。<code>--master off</code> 时不提响度，目标以<b>清理后实测</b>为准。响度必须打满目标，不许为躲瞬态峰值砍增益。
+            </div>
+          </div>
+        </li>
+
+        <li class="step">
+          <span class="dot">1</span>
+          <div class="st-h">第 1 步 · 体检（不改文件）</div>
+          <div class="st-b">
+            <div class="cmd"><pre><code>python3 scripts/audioclean.py analyze "&lt;文件或目录&gt;"</code></pre><button class="copy">复制</button></div>
+            <p>看响度、频谱重心、底噪/SNR、检出问题、有没有 hum、开场何时进演奏；用一两句话说给用户听，<b>再</b>开始处理。</p>
+          </div>
+        </li>
+
+        <li class="step">
+          <span class="dot">2</span>
+          <div class="st-h">第 2 步 · 预演方案</div>
+          <div class="st-b">
+            <div class="cmd"><pre><code>python3 scripts/audioclean.py run "&lt;输入&gt;" --feedback "&lt;用户原话&gt;" --dry-run</code></pre><button class="copy">复制</button></div>
+            <p>确认「方案」行（降噪强度、HPF、EQ 段数、只压人声/归零区间）。<b>dry-run 只预演整体（Tier 0）方案</b>——逐轨处方必须先分轨，要看逐轨分析表就正式跑一次。</p>
+          </div>
+        </li>
+
+        <li class="step">
+          <span class="dot">3</span>
+          <div class="st-h">第 3 步 · 正式处理</div>
+          <div class="st-b">
+            <div class="cmd"><pre><code>python3 scripts/audioclean.py run "&lt;文件或目录&gt;" --feedback "&lt;用户原话&gt;"</code></pre><button class="copy">复制</button></div>
+            <p>结果、分轨、清理定稿、中间文件<b>默认全部落在源文件所在目录</b>（<code>--out</code> 可改）。目录输入递归处理，保持相对结构，单文件失败不中断整批。</p>
+
+            <h4>处理链的固定顺序（不可颠倒）</h4>
+            <div class="chain">
+              <div class="stage clean">
+                <div class="sn">① 清理 CLEAN</div>
+                <ol>
+                  <li>降噪（谱门限）</li>
+                  <li>去混响</li>
+                  <li>下扩展器</li>
+                  <li>高通 / hum / 共振 / 平衡 EQ</li>
+                  <li>动态 EQ</li>
+                  <li>段落时变 EQ</li>
+                  <li>低频单声道化</li>
+                  <li>静音（头尾讲话 / 整段归零）</li>
+                </ol>
+              </div>
+              <div class="arrow">→</div>
+              <div class="stage mix">
+                <div class="sn">② 混音 MIX</div>
+                <ol>
+                  <li>极轻混响</li>
+                  <li>立体声宽度（M/S）</li>
+                </ol>
+                <p style="font-size:12.5px;color:var(--ink-3);margin:8px 0 0">必须在<b>静音之后</b>：先静音再进混响延迟线，否则讲话尾巴会漏进演奏段。</p>
+              </div>
+              <div class="arrow">→</div>
+              <div class="stage master">
+                <div class="sn">③ 母带 MASTER</div>
+                <ol>
+                  <li>母线压缩</li>
+                  <li>响度定标（闭环）</li>
+                  <li>过采样真峰值限幅</li>
+                  <li>编码 / 封装</li>
+                </ol>
+                <p style="font-size:12.5px;color:var(--ink-3);margin:8px 0 0">全部落在<b>最终交付文件</b>上；渲染链不做整体增益与限幅。</p>
+              </div>
+            </div>
+
+            <h4>什么时候走分轨（引擎自动判，也可 <code>--stems force|off</code>）</h4>
+            <div class="grid g2">
+              <div class="note ok">
+                <span class="nt">必须分轨才能做的判断</span>
+                要判断结尾是<b>讲话还是掌声</b>；要判断「嗡嗡声」是乐器本体还是房间隆隆；要去掉头尾说话声（<b>只压人声轨</b>，音乐与掌声原样保留）；严重发闷/远距离；低频与中低频同时堆积。
+              </div>
+              <div class="note">
+                <span class="nt" style="color:var(--ink-2)">分轨路径三层分工</span>
+                <b>保底层</b>（原混合 × 0.15）：gate + 卫兵链；<b>分轨层</b>（Σ stem × 0.85）：gate + 卫兵链 + 该乐器音色 EQ + 该轨电平；<b>总线</b>（混音后一次）：全局平衡 EQ + 动态 EQ + 低频单声道化 + 静音 + 混音空间。只在每轨做 EQ 会让整体比 Tier 0 还暗。
+              </div>
+            </div>
+            <p style="margin-top:10px">分轨跑完立刻落盘到 <code>&lt;源名&gt;_stems/</code>（含 <code>stems.json</code> 清单），<b>默认复用不重分</b>（校验源文件/模型/时长）；<code>--re-separate</code> 才强制重分。分轨路径会打印「逐轨分析」表——<b>把它转述给用户</b>，这是"按实测处理"的证据。</p>
+
+            <h4>两阶段：清理与母带可分离（改母带不必重跑分轨与清理）</h4>
+            <div class="cmd"><pre><code>python3 scripts/audioclean.py run 素材.wav --stage clean        # 纯音频：只清理 → &lt;名&gt;_premaster.wav
+python3 scripts/audioclean.py master &lt;名&gt;_premaster.wav           # 只做母带 → &lt;名&gt;_master.wav
+python3 scripts/audioclean.py master &lt;名&gt;_premaster.wav --video 原视频.mp4   # 仅在试听确认后：母带直接落在最终 mp4</code></pre><button class="copy">复制</button></div>
+
+            <h4>视频素材：强制两阶段（先音频、后视频）</h4>
+            <div class="cmd"><pre><code>python3 scripts/audioclean.py run 素材.mp4 --audio-only     # 第一步：只出 &lt;原名&gt;_clean.wav 供试听
+python3 scripts/audioclean.py mux 素材.mp4 &lt;确认的_clean.wav&gt;   # 第二步：确认后原样贴回画面（-c:v copy）</code></pre><button class="copy">复制</button></div>
+            <div class="note warn">
+              <span class="nt">不得跳过音频确认</span>
+              <code>run</code> 对视频输入强制只出音频（<code>--audio-only</code> 默认开启，<code>--mux-video</code> 已停用）；纯音频输入不需要这一步。封装后还要<b>复测门禁</b>：有损 AAC 会带来峰值过冲，母带指标必须在最终文件上复核。
+            </div>
+          </div>
+        </li>
+
+        <li class="step">
+          <span class="dot">4</span>
+          <div class="st-h">第 4 步 · 验收（必须做，别只看日志）</div>
+          <div class="st-b">
+            <ol>
+              <li>看「校验」行：<b>长度一致 ✅ / 速度不变 ✅ / 响度达标</b>；母带未达标会直接失败（退出码 2），产物改名 <code>.rejected</code>，<b>不会交付</b>，定稿文件保留可重做母带</li>
+              <li>打开 <code>&lt;输出&gt;.report.html</code>——主报告：十维覆盖网格 + EQ 曲线 + 频段对比 + 结构时间轴 + 逐轨卡片 + 处理清单（每条带"凭什么"）+ 可试听成品</li>
+              <li>需要时看 <code>.report.md</code> / <code>.report.json</code></li>
+              <li>把报告里「局限与风险」转述给用户（尤其降噪过度、削波、未分轨）</li>
+            </ol>
+            <div class="note ok" style="margin-top:8px">
+              <span class="nt">第二轮微调的正确姿势</span>
+              打开 HTML 报告 → 右侧面板拖滑杆 → 点「生成下一步提示词」→ 拿到含素材路径、上一轮做了什么、本轮改哪几档的可执行命令。<code>--tune</code> 是结构化 dB（零损失），优先级高于 <code>--feedback</code> 的自然语言近似。
+            </div>
+          </div>
+        </li>
+      </ol>
+    </div>
+
+    <h4>常用参数决策表</h4>
+    <div class="tbl-wrap">
+      <table>
+        <thead><tr><th>用户诉求</th><th>怎么给</th></tr></thead>
+        <tbody>
+          <tr><td>发社交媒体（默认）</td><td><code>--destination social --master on</code>，统一到 -14 LUFS</td></tr>
+          <tr><td>教学/培训交付</td><td><code>--destination teaching</code>（-16 LUFS）</td></tr>
+          <tr><td>只清理、不要母带/不提响度</td><td><code>--master off</code>（目标 = 清理后实测响度，不做压缩）</td></tr>
+          <tr><td>存档不再加工</td><td><code>--profile archive</code></td></tr>
+          <tr><td>想保留开场说话</td><td><code>--mute-scope none</code> 或 <code>--feedback "保留开头"</code></td></tr>
+          <tr><td>去掉结尾讲话</td><td><code>--feedback "结尾有人在说话"</code>（自动分轨，用人声轨确认）</td></tr>
+          <tr><td>头尾人声都清（音乐保留）</td><td><code>--mute-scope head-tail</code></td></tr>
+          <tr><td>纯器乐 / FREE JAM / 没演唱</td><td><code>--mute-scope none</code>（禁止把乐器误当人声压掉）；低 SNR 配 <code>--stems-weight 0.6</code></td></tr>
+          <tr><td>人声要突出一点</td><td><code>--vocal-boost 2.5</code>（只提 vocals 轨）</td></tr>
+          <tr><td>只给人声加一点混响</td><td><code>--vocal-reverb -15</code>（只作用 vocals 轨）</td></tr>
+          <tr><td>只要"一点点"嗡嗡声</td><td>原话带「一点点 / 稍微」→ 强度降到 0.42 倍</td></tr>
+          <tr><td>嗡嗡声很明显、想彻底压</td><td>原话带「很明显 / 很严重」→ 强度升到 1.3 倍</td></tr>
+          <tr><td>嗡嗡声别动了</td><td><code>--hum off</code>（连工频陷波一起关）</td></tr>
+          <tr><td>只想稍减房间反射</td><td><code>--tune '{"dereverb":true,"dereverb_amount":0.15}'</code>（只作用 300Hz 以上）</td></tr>
+          <tr><td>停顿处有杂音/串音、尾音拖</td><td><code>--expander on</code>（或原话「间隙有杂音」）</td></tr>
+          <tr><td>前后段差别大（副歌轰/主歌空）</td><td>默认已开 <code>--dynamic-tone auto</code>；更狠用 <code>strong</code>，不想随时间变用 <code>off</code></td></tr>
+          <tr><td>段落切得太碎/太粗</td><td><code>--section-sec 2</code>（默认）→ 4 更粗 / 1 更细</td></tr>
+          <tr><td>分轨很慢</td><td><code>--device mps</code>（Apple Silicon）/ <code>cpu</code></td></tr>
+          <tr><td>只要方案不落盘 / 批量重跑覆盖</td><td><code>--dry-run</code> / <code>--force</code></td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- ============ 其他主线 ============ -->
+  <section id="others">
+    <h3 class="sec"><span class="no">3</span>主线 B / C / E / D 流程</h3>
+    <p class="sec-desc">每条主线的步骤、命令与验收要点。切换标签查看。</p>
+
+    <div class="tabs" id="tabs">
+      <button class="tab on" data-p="pB">B 多素材整理</button>
+      <button class="tab" data-p="pC">C 多源择优合成</button>
+      <button class="tab" data-p="pE">E 指定声部合成</button>
+      <button class="tab" data-p="pD">D 视频歌词</button>
+    </div>
+
+    <!-- B -->
+    <div class="pane on" id="pB">
+      <div class="note warn" style="margin-bottom:14px">
+        <span class="nt">硬边界（违反即错）</span>
+        不做分轨、不做降噪/EQ/响度/去混响、不生成任何音频处理产物。只按时间码从原素材截取，视频保留原音轨。原素材<b>只读</b>。这是 PM 式的素材整理，不是音频工程。
+      </div>
+      <div class="card">
+        <ol class="steps">
+          <li class="step"><span class="dot">B0</span>
+            <div class="st-h">交底 + 落盘位置</div>
+            <div class="st-b">一句话说清：做什么、产物类型（按歌分组的素材目录）、会动哪些文件。<b>临时目录与输出必须建在原素材所在目录</b>（常是外接硬盘），不占系统盘。</div>
+          </li>
+          <li class="step"><span class="dot">B1</span>
+            <div class="st-h">波峰对齐（核心）</div>
+            <div class="st-b">
+              <div class="cmd"><pre><code>python3 scripts/material_organize.py self-test
+python3 scripts/material_organize.py align &lt;素材文件...或目录&gt; --work "&lt;素材目录&gt;/_整理工作"</code></pre><button class="copy">复制</button></div>
+              <p>起音包络 + 慢能量包络<b>双特征</b>分块归一化互相关，把每个素材定位到主时间轴；只信音频内容，元数据仅作交叉验证。产出 <code>alignment.json</code>，<b>未解决数必须为 0</b>。优先显式列出用户给的素材，不要直接丢整个目录。</p>
+            </div>
+          </li>
+          <li class="step"><span class="dot">B2</span>
+            <div class="st-h">定位歌曲分段</div>
+            <div class="st-b">
+              <div class="cmd"><pre><code>python3 scripts/material_organize.py segments --work "&lt;素材目录&gt;/_整理工作"</code></pre><button class="copy">复制</button></div>
+              <p>按 1s 总能量 + 低频能量自适应定阈值，去空白/纯说话，产出 <code>cut_points.json</code>。<b>把分段表给用户核对</b>：短段（&lt;40s）可能误拆，长段（&gt;180s）可能含多首歌；用户可手改后重跑 B3。</p>
+            </div>
+          </li>
+          <li class="step"><span class="dot">B3</span>
+            <div class="st-h">预览分组 → 执行裁切</div>
+            <div class="st-b">
+              <div class="cmd"><pre><code>python3 scripts/material_organize.py cut --work "&lt;素材目录&gt;/_整理工作" --auto-roles          # 预览
+python3 scripts/material_organize.py cut --work "&lt;素材目录&gt;/_整理工作" --auto-roles --run    # 执行</code></pre><button class="copy">复制</button></div>
+              <p><code>--auto-roles</code> 按画面相似度分机位，其余为「录音」；组内所有素材用<b>同一个主轴区间</b>换算本地时间码，可直接对轨。输出 <code>&lt;work&gt;/output/歌曲NN_钟点/歌曲NN_钟点_&lt;角色&gt;_&lt;来源名&gt;.&lt;ext&gt;</code> + <code>00_整理清单.md</code>。<b>缺机位就照实输出</b>，不编造。</p>
+            </div>
+          </li>
+          <li class="step"><span class="dot">B4</span>
+            <div class="st-h">验收与交付</div>
+            <div class="st-b">
+              <ul>
+                <li><code>self-test</code> 通过；<code>align</code> 全部命中</li>
+                <li>分段表已给用户核对；机位分组正确</li>
+                <li>抽样 <code>ffprobe</code> 核对时长（起点终点误差 &lt;0.05s）</li>
+                <li>输出在原素材所在盘，原素材未被改动；<b>目录里没有任何分轨/音频处理产物</b></li>
+                <li>清单说明了未覆盖机位的客观原因</li>
+              </ul>
+            </div>
+          </li>
+        </ol>
+      </div>
+    </div>
+
+    <!-- C -->
+    <div class="pane" id="pC">
+      <div class="note warn" style="margin-bottom:14px">
+        <span class="nt">前提</span>
+        所有输入必须是<b>同一首歌、时间已对齐</b>的素材（通常来自分支 B 的同一歌曲目录）。未对齐先跑 <code>material_organize.py align</code>；<code>analyze</code> 会拦截 &gt;0.15s 的偏差。
+      </div>
+      <div class="card">
+        <ol class="steps">
+          <li class="step"><span class="dot">C0</span>
+            <div class="st-h">确认意图</div>
+            <div class="st-b">做什么（从 N 个同源素材挑/合成一条成品）、产物类型（母带后的 WAV + A/B 对比）、会动哪些文件（成品写原素材目录，中间文件写同盘 <code>_multisource_master</code>）。</div>
+          </li>
+          <li class="step"><span class="dot">C1</span>
+            <div class="st-h">客观体检与对齐校验</div>
+            <div class="st-b">
+              <div class="cmd"><pre><code>python3 scripts/multisource_master.py self-test
+python3 scripts/multisource_master.py analyze --work "&lt;素材目录&gt;/_master" &lt;素材1&gt; &lt;素材2&gt; &lt;素材3&gt;</code></pre><button class="copy">复制</button></div>
+              <p>测每源 LUFS / LRA / 真峰值 / 削波 ppm / SNR 代理 / 频段分布 / 立体声宽度，并做音包络成对对齐校验，产出 <code>analysis.json</code>。不同机位的声波到达差（几毫秒到十几毫秒）属正常声学现象，不是对齐错误。</p>
+            </div>
+          </li>
+          <li class="step"><span class="dot">C2</span>
+            <div class="st-h">分轨与逐声部择优</div>
+            <div class="st-b">
+              <div class="cmd"><pre><code>python3 scripts/multisource_master.py stems  --work "&lt;素材目录&gt;/_master" &lt;素材1&gt; &lt;素材2&gt; &lt;素材3&gt;
+python3 scripts/multisource_master.py select --work "&lt;素材目录&gt;/_master"</code></pre><button class="copy">复制</button></div>
+              <p>用 <code>bs_6stem_fixed</code> 对每个源做 6 分轨，逐声部按 <code>0.55×活跃电平 + 0.45×SNR − 削波惩罚</code> 打分选最优来源，产出 <code>selection.json</code>。<b>不做盲目平均</b>（同源不同机位有亚毫秒时差，平均会梳状滤波）；听感不符时用 <code>--map drums=02_vertical</code> 手工覆写。</p>
+            </div>
+          </li>
+          <li class="step"><span class="dot">C3</span>
+            <div class="st-h">重组 + 母带 + 提响度</div>
+            <div class="st-b">
+              <div class="cmd"><pre><code>python3 scripts/multisource_master.py master --work "&lt;素材目录&gt;/_master" \
+  --out "&lt;歌曲目录&gt;/&lt;歌曲名&gt;_母带_多源择优.wav" --lufs -14 --tp -1.5 --compare-single</code></pre><button class="copy">复制</button></div>
+              <p>重组各声部最优来源（超 0dBFS 只做<b>线性缩放</b>，绝不硬削波）→ 28Hz 高通（修复）→ 微宽（混音）→ 统一母带（母线压缩 → 线性增益定响度 → 过采样真峰值限幅）。</p>
+              <ul>
+                <li><b>母带不压动态</b>：<code>--lra</code> 只作记录；不用 <code>loudnorm</code>（它在真峰值受限时会把现场动态压扁）</li>
+                <li>人声偏硬：先量各轨 RMS 与 2–6k / 6–16k，再用 <code>--vocal-soften 1.0~1.5</code> 柔化，配 <code>--glue-ratio 1.3~1.4</code>；只是略靠前就只用 <code>--vocal-gain -1.0~-1.5</code></li>
+                <li><code>--compare-single</code> 输出响度对齐的「最佳单源」版供 A/B；产出 <code>master_report.json</code></li>
+                <li><b>交付门禁</b>：未达标直接失败，产物改名 <code>.rejected</code></li>
+              </ul>
+            </div>
+          </li>
+          <li class="step"><span class="dot">C4</span>
+            <div class="st-h">验收</div>
+            <div class="st-b">
+              <ul>
+                <li><code>self-test</code> 通过，<code>analyze</code> 最大偏移 ≤0.15s</li>
+                <li><code>selection.json</code> 的逐轨来源已讲给用户（证明是择优）</li>
+                <li>输出 LUFS 偏差 ≤1 LU、真峰值 ≤ 目标；时长误差 &lt;0.05s</li>
+                <li>频谱对比：相对最佳单源在高频/空气感、立体声宽度上确有改善</li>
+                <li>已给 A/B 对比版并说明差异</li>
+              </ul>
+            </div>
+          </li>
+        </ol>
+      </div>
+    </div>
+
+    <!-- E -->
+    <div class="pane" id="pE">
+      <div class="note ok" style="margin-bottom:14px">
+        <span class="nt">与 C 的区别</span>
+        C 假设每个输入都是完整混音、先分轨再择优；<b>E 以用户声明为准</b>，不对整条录音分轨，也不让模型猜声部。缺声部宁可留空并如实说明。
+      </div>
+      <div class="card">
+        <ol class="steps">
+          <li class="step"><span class="dot">E0</span>
+            <div class="st-h">交底 + 列出真实文件</div>
+            <div class="st-b">一句话说清做什么、产物类型（WAV + 声明清单报告）、会动哪些文件（成品与原素材同目录，原文件只读）。随后<b>按用户给的顺序</b>列出真实文件名与编号，不改名、不虚构。</div>
+          </li>
+          <li class="step"><span class="dot">E1</span>
+            <div class="st-h">让用户声明（给填空模板）</div>
+            <div class="st-b">
+              <div class="cmd"><pre><code>python3 scripts/stem_assign.py template &lt;文件...&gt;
+python3 scripts/stem_assign.py guide</code></pre><button class="copy">复制</button></div>
+              <div class="tree">鼓 = drum_take.wav
+贝斯 = bass.m4a
+人声 = 主唱.wav
+底稿 = 现场混音.wav                      # 可选：补齐没单独录的声部
+鼓 = 底鼓麦.wav 60% + 吊镲麦.wav 40%      # 同一声部多段按比例分布</div>
+              <p>也可以直接说大白话：「第一段是鼓，第二段是贝斯，第三段是主唱」。</p>
+            </div>
+          </li>
+          <li class="step"><span class="dot">E2</span>
+            <div class="st-h">解析 + 确认表（动手前必经，绝不跳过）</div>
+            <div class="st-b">
+              <div class="cmd"><pre><code>python3 scripts/stem_assign.py parse --declare "&lt;用户原话&gt;" --files &lt;文件...&gt;</code></pre><button class="copy">复制</button></div>
+              <p>把<b>声部声明确认表</b>原样转述给用户，问「有没有配错？回『对』我就开始合成」。有 <code>errors</code> → 用人话解释让用户改正，<b>不猜着跑</b>；有 <code>warnings</code> → 逐条念给用户确认；用户改口 → 重新出确认表再确认一次。</p>
+            </div>
+          </li>
+          <li class="step"><span class="dot">E3</span>
+            <div class="st-h">按确认表合成</div>
+            <div class="st-b">
+              <div class="cmd"><pre><code>python3 scripts/stem_assign.py run --declare "&lt;确认过的用户原话&gt;" --files &lt;文件...&gt; \
+  --out "&lt;原素材目录&gt;/声明合成_成品.wav"</code></pre><button class="copy">复制</button></div>
+              <ul>
+                <li>按起音波峰自动对齐（相关度低时不冒险平移），以底稿或最长声明轨为主轴铺满</li>
+                <li>同声部多段按权重混合；「择优选一条」按活跃电平挑一段</li>
+                <li>混合后超 0dBFS 只做<b>线性缩放</b>（绝不硬削波）</li>
+                <li>28Hz 高通（修复）+ 微宽（混音）→ 统一母带；未达标拒绝交付</li>
+                <li>声明「底稿」且缺声部时用 <code>bs_6stem_fixed</code> 从底稿分轨补齐；<b>环境缺失就明确告知没补齐哪些声部</b>，不假装成功</li>
+              </ul>
+            </div>
+          </li>
+          <li class="step"><span class="dot">E4</span>
+            <div class="st-h">验收与人话交付</div>
+            <div class="st-b">
+              <ul>
+                <li>确认表已由用户点头，成品里每个声部来源与声明一致</li>
+                <li><code>&lt;成品&gt;_assignment_report.json</code> 齐全（声明原文/来源/对齐偏移/电平/响度/降级说明）</li>
+                <li>时长与主轴一致；未声明声部留空且已如实告知</li>
+                <li>原文件未改动；输出在原素材所在盘</li>
+                <li>交付说人话：「X 用了哪段、Y 用了哪段，Z 没单独录音所以留空；成品在 &lt;路径&gt;，原文件没动。」</li>
+              </ul>
+            </div>
+          </li>
+        </ol>
+      </div>
+    </div>
+
+    <!-- D -->
+    <div class="pane" id="pD">
+      <div class="note warn" style="margin-bottom:14px">
+        <span class="nt">优先级硬规则（不可跳级）</span>
+        ① 用户直接给歌词 → ② 知道歌名/原唱则<b>先搜同步歌词</b> → ③ 不知道歌名先 ASR 试识别一小段、反查确认为已知歌曲后取同步歌词 → ④ 实在找不到才全文 ASR。理由：机器识别会错字（实测把「鼓点」听成「古典」），现成同步歌词永远更准。
+      </div>
+      <div class="card">
+        <ol class="steps">
+          <li class="step"><span class="dot">D0</span>
+            <div class="st-h">首次安装识别环境（仅兜底识别需要）</div>
+            <div class="st-b">
+              <div class="cmd"><pre><code>uv venv ~/.workbuddy/toolenvs/lyrics/.venv
+uv pip install --python ~/.workbuddy/toolenvs/lyrics/.venv/bin/python mlx-whisper soundfile</code></pre><button class="copy">复制</button></div>
+              <p>首次转写自动下载 <code>mlx-community/whisper-large-v3-turbo</code>（~1.6GB）。仅搜现成歌词时不需要安装。</p>
+            </div>
+          </li>
+          <li class="step"><span class="dot">D1</span>
+            <div class="st-h">按优先级生成</div>
+            <div class="st-b">
+              <div class="cmd"><pre><code>python3 scripts/video_lyrics.py self-test
+
+# ① 用户给歌词（LRC/SRT 直接对时；纯文本用 ASR 对齐）
+python3 scripts/video_lyrics.py build &lt;视频&gt; --lyrics &lt;歌词文件&gt; --out-dir "&lt;视频目录&gt;"
+
+# ② 已知歌名/原唱：先搜同步歌词
+python3 scripts/video_lyrics.py fetch --title "歌名" --artist "原唱"
+python3 scripts/video_lyrics.py build &lt;视频&gt; --title "歌名" --artist "原唱" --out-dir "&lt;视频目录&gt;"
+
+# ③/④ 不知道歌名：先试识别 → 助手 WebSearch 确认歌名 → 回到 ②；实在找不到再全文识别
+python3 scripts/video_lyrics.py build &lt;视频&gt; --lang zh --out-dir "&lt;视频目录&gt;"</code></pre><button class="copy">复制</button></div>
+              <ul>
+                <li><code>--offset</code> 平移时间轴；<code>--ass</code> 出带样式字幕；<code>--stem</code> 输出前缀；<code>--model</code> 换识别模型</li>
+                <li>识别易错字时：主识别结果落盘 <code>_lyrics_work/asr_cache.json</code>，可用 <code>--asr-cache</code> 复用、<code>--asr-extra</code> 交叉合并两套识别</li>
+                <li>临时目录默认 <code>&lt;视频目录&gt;/_lyrics_work</code>，输出 <code>&lt;视频名&gt;_歌词.{lrc,srt,txt}</code>，附 <code>&lt;stem&gt;_report.json</code></li>
+              </ul>
+            </div>
+          </li>
+          <li class="step"><span class="dot">D2</span>
+            <div class="st-h">验收</div>
+            <div class="st-b">
+              <ul>
+                <li><code>self-test</code> 通过</li>
+                <li>来源优先级没有被跳过（有歌名却直接全文识别 = 错）</li>
+                <li>抽样核对首行/末行时间码（不越界、不重叠）</li>
+                <li><code>report.json</code> 已如实告知置信度与「是否来自识别」</li>
+              </ul>
+            </div>
+          </li>
+        </ol>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ 产物 ============ -->
+  <section id="artifacts">
+    <h3 class="sec"><span class="no">4</span>产物与落盘契约</h3>
+    <p class="sec-desc">默认全部落在<b>源文件所在目录</b>（<code>--out</code> 可改；指定后分轨与中间文件一起跟过去）。<b>一律保留，除非用户明确要求清理。</b></p>
+
+    <div class="grid g2">
+      <div class="card">
+        <h4 style="margin-top:0">主线 A 产物</h4>
+        <div class="tree">&lt;结果根&gt;/
+├─ &lt;原名&gt;_clean.&lt;ext&gt;          成品（视频画面 -c:v copy）
+├─ &lt;原名&gt;_premaster.wav        清理定稿（母带输入）★必留
+├─ &lt;原名&gt;_premaster.stage.json 交接单（定稿/目标/实测/分轨目录）
+├─ &lt;原名&gt;_clean.master.json    母带记录（每轮闭环、LUFS/dBTP）
+├─ &lt;原名&gt;_stems/               分轨 ★全程产物，默认复用
+│   ├─ vocals.wav … piano.wav
+│   └─ stems.json              清单（源/模型/时长/各轨路径）
+├─ &lt;原名&gt;_work/                中间文件（渲染裸流）默认保留
+└─ &lt;原名&gt;_clean.report.{html,json,md}</div>
+      </div>
+      <div class="card">
+        <h4 style="margin-top:0">保留与清理规则</h4>
+        <dl class="kv">
+          <dt>分轨</dt><dd>跑完立刻落盘并写清单；后续换权重、重跑母带、声明合成<b>一律复用</b>，默认不重分（<code>--re-separate</code> 才强制）</dd>
+          <dt>清理结果</dt><dd>定稿与母带成品<b>都不许删</b>——用户要听最终结果</dd>
+          <dt>中间文件</dt><dd>默认保留在 <code>&lt;名&gt;_work/</code>；运行中 <code>--clean-temp</code> 才删</dd>
+          <dt>事后清理</dt><dd><code>audioclean.py clean &lt;目录&gt;</code> 先列清单（预演），加 <code>--yes</code> 才动手，且走系统废纸篓；<code>--what stems</code> 才会连分轨一起清</dd>
+          <dt>位置</dt><dd>不占系统盘、不落 <code>/tmp</code>；<code>--out</code> / <code>--stems-dir</code> / <code>--work</code> 可改，但也应指向源盘</dd>
+        </dl>
+        <div class="note warn" style="margin-top:12px">
+          <span class="nt">禁止</span>
+          在用户没有明确要求时删除任何产物。
+        </div>
+      </div>
+    </div>
+
+    <h4>能力分层与降级</h4>
+    <div class="tbl-wrap">
+      <table>
+        <thead><tr><th>层级</th><th>能力</th><th>依赖</th></tr></thead>
+        <tbody>
+          <tr><td>Tier 0</td><td>去 hum/drone/hiss、EQ、动态 EQ、响度、视频回封（做不了"只去人声"，也不整段静音）</td><td>ffmpeg + numpy/scipy（开箱可用）</td></tr>
+          <tr><td>Tier 1</td><td>6 分轨（drums/bass/other/vocals/guitar/piano）+ 逐轨修复 + 重混</td><td>audio-separator + BS-RoFormer <code>bs_6stem_fixed</code>（<code>bootstrap</code> 一键装；可回退 <code>htdemucs_6s</code>）</td></tr>
+          <tr><td>Tier 2</td><td>额外乐器模型（UVR/MDX）</td><td><code>bootstrap --extra</code></td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="sec-desc" style="margin-top:8px">任一层失败自动回退上一层，并在报告「局限与风险提示」里写明没做到什么、为什么。</p>
+  </section>
+
+  <!-- ============ 硬规则 ============ -->
+  <section id="rules">
+    <h3 class="sec"><span class="no">5</span>不可违反的硬规则</h3>
+    <p class="sec-desc">完整判断依据见 <code>references/mixing-playbook.md</code>；这里是必须记住的部分。</p>
+
+    <div class="grid g2">
+      <div class="card">
+        <h4 style="margin-top:0">流程与交付</h4>
+        <ol class="rules">
+          <li><b>禁止改变播放速度</b>：只用等时长重采样，严禁 <code>atempo</code> / <code>asetrate</code> / <code>rubberband</code>；裸流严格按渲染返回的（采样率, 交错声道数）读取。帧数契约 + 包络相关性校验，不通过即拒绝交付。</li>
+          <li><b>先音频、后视频</b>：视频必须先 <code>--audio-only</code> 出 WAV 供确认，再 <code>mux</code> 原样贴回；封装后复测门禁。</li>
+          <li><b>去声音不裁时间</b>：长度一个样本都不动，淡变 40ms 防咔哒；<b>只压该压的那一轨</b>（讲话段压 vocals/other，乐器原样保留）。</li>
+          <li><b>母带只动整体</b>：压缩 + 响度 + 真峰值，都落在最终交付文件；不许做修复、不许加空间。混音空间排在静音之后。</li>
+          <li><b>交付门禁</b>：实测响度距目标 ≤0.6 LU 且真峰值达标，否则 <code>.rejected</code> 拒绝交付；响度不足一律算未达标。</li>
+          <li><b>母带可独立重跑</b>：<code>--stage clean</code> 出定稿，<code>master &lt;定稿&gt;</code> 只做母带。</li>
+        </ol>
+      </div>
+      <div class="card">
+        <h4 style="margin-top:0">信号处理</h4>
+        <ol class="rules">
+          <li><b>不预设问题</b>：没有 hum 就不加陷波，20–40Hz 干净就不加高通。</li>
+          <li><b>窄峰先问"这是不是一个音"</b>：40–400Hz 窄峰落在十二平均律 ±40 音分内判为乐器基频，<b>禁止静态陷波</b>。</li>
+          <li><b>噪底用谱域最小统计</b>：全程演奏的素材没有静音段，帧 RMS 百分位会把最轻的演奏当噪声。</li>
+          <li><b>降噪在 EQ 之前</b>：噪声轮廓来自原始信号，先 EQ 会让掩码失配。</li>
+          <li><b>减法优先</b>："闷"多因 80–300Hz 过量；总提升 ≤ +6dB、总衰减 ≤ −9dB。</li>
+          <li><b>底噪不干净不加空气感</b>：SNR &lt; 38dB 时提升 11kHz 以上等于放大嘶声。</li>
+          <li><b>分轨后必须逐轨分析</b>：处方只从实测数字里来；总线级问题（如 150–300Hz 堆积）不要在 6 轨各削一遍。</li>
+          <li><b>头尾要分清讲话/掌声/音乐</b>：用分轨能量曲线判；<b>没有分轨就不做任何整段静音</b>。</li>
+          <li><b>去混响三条约束</b>：只在总线做一次；只作用 300Hz 以上；两声道共用同一个 Mid 掩码。强度必须保守（默认 0.35）。</li>
+        </ol>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ 命令速查 ============ -->
+  <section id="cmd">
+    <h3 class="sec"><span class="no">6</span>命令速查</h3>
+    <p class="sec-desc">按主线分组；点击右上角复制。</p>
+
+    <details open>
+      <summary>主线 A · 清理与母带</summary>
+      <div class="dbody">
+        <div class="cmd"><pre><code>python3 scripts/audioclean.py analyze 素材.mp4
+python3 scripts/audioclean.py run 素材.mp4 --audio-only                   # 视频第一步：只出音频
+python3 scripts/audioclean.py run 素材.wav                                # 纯音频：直接出成品
+python3 scripts/audioclean.py run 素材.mp4 --audio-only --feedback "太闷，鼓听不清，前面有人说话"
+python3 scripts/audioclean.py run 素材.mp4 --audio-only --context "手机直录的网课，室内有空调，用于复盘"
+python3 scripts/audioclean.py run 素材.wav --stage clean                 # 纯音频：只清理 → &lt;名&gt;_premaster.wav
+python3 scripts/audioclean.py master &lt;名&gt;_premaster.wav --lufs -16      # 只重做母带
+python3 scripts/audioclean.py master &lt;名&gt;_premaster.wav --video 素材.mp4 # 确认后：母带落在最终 mp4
+python3 scripts/audioclean.py run 素材.mp4 --audio-only                   # 视频第一步
+python3 scripts/audioclean.py mux 素材.mp4 &lt;确认的_clean.wav&gt;            # 视频第二步
+python3 scripts/audioclean.py run ./素材 --stems force --extract guitar,piano
+python3 scripts/audioclean.py run 素材.mp4 --stems force --re-separate    # 强制重分
+python3 scripts/audioclean.py run 素材.mp4 --clean-temp                   # 跑完删中间文件
+python3 scripts/audioclean.py clean &lt;目录&gt; --yes                          # 事后清理（走废纸篓）
+python3 scripts/audioclean.py bootstrap                                   # 安装分轨环境</code></pre><button class="copy">复制</button></div>
+      </div>
+    </details>
+
+    <details>
+      <summary>主线 B · 多素材整理</summary>
+      <div class="dbody">
+        <div class="cmd"><pre><code>python3 scripts/material_organize.py self-test
+python3 scripts/material_organize.py align &lt;素材...&gt; --work "&lt;素材目录&gt;/_整理工作"
+python3 scripts/material_organize.py segments --work "&lt;素材目录&gt;/_整理工作"
+python3 scripts/material_organize.py cut --work "&lt;素材目录&gt;/_整理工作" --auto-roles
+python3 scripts/material_organize.py cut --work "&lt;素材目录&gt;/_整理工作" --auto-roles --run</code></pre><button class="copy">复制</button></div>
+      </div>
+    </details>
+
+    <details>
+      <summary>主线 C · 多源择优合成</summary>
+      <div class="dbody">
+        <div class="cmd"><pre><code>python3 scripts/multisource_master.py self-test
+python3 scripts/multisource_master.py analyze --work "&lt;素材目录&gt;/_master" &lt;素材...&gt;
+python3 scripts/multisource_master.py stems   --work "&lt;素材目录&gt;/_master" &lt;素材...&gt;
+python3 scripts/multisource_master.py select  --work "&lt;素材目录&gt;/_master"
+python3 scripts/multisource_master.py master  --work "&lt;素材目录&gt;/_master" \
+  --out "&lt;歌曲目录&gt;/&lt;歌曲名&gt;_母带_多源择优.wav" --lufs -14 --tp -1.5 --compare-single</code></pre><button class="copy">复制</button></div>
+      </div>
+    </details>
+
+    <details>
+      <summary>主线 E · 指定声部合成</summary>
+      <div class="dbody">
+        <div class="cmd"><pre><code>python3 scripts/stem_assign.py template &lt;文件...&gt;
+python3 scripts/stem_assign.py guide
+python3 scripts/stem_assign.py parse --declare "&lt;用户原话&gt;" --files &lt;文件...&gt;
+python3 scripts/stem_assign.py run --declare "&lt;确认过的原话&gt;" --files &lt;文件...&gt; \
+  --out "&lt;原素材目录&gt;/声明合成_成品.wav"</code></pre><button class="copy">复制</button></div>
+      </div>
+    </details>
+
+    <details>
+      <summary>主线 D · 视频歌词</summary>
+      <div class="dbody">
+        <div class="cmd"><pre><code>python3 scripts/video_lyrics.py self-test
+python3 scripts/video_lyrics.py build &lt;视频&gt; --lyrics &lt;歌词文件&gt; --out-dir "&lt;视频目录&gt;"
+python3 scripts/video_lyrics.py fetch --title "歌名" --artist "原唱"
+python3 scripts/video_lyrics.py build &lt;视频&gt; --title "歌名" --artist "原唱" --out-dir "&lt;视频目录&gt;"
+python3 scripts/video_lyrics.py build &lt;视频&gt; --lang zh --out-dir "&lt;视频目录&gt;"</code></pre><button class="copy">复制</button></div>
+      </div>
+    </details>
+
+    <details>
+      <summary>辅助入口</summary>
+      <div class="dbody">
+        <div class="cmd"><pre><code>python3 scripts/audioclean.py guide            # 5 道选择题定位主线 + 声明示例
+python3 scripts/audioclean.py feedback-help    # 听感访谈话术
+python3 scripts/audioclean.py context-help     # 录制背景访谈话术</code></pre><button class="copy">复制</button></div>
+      </div>
+    </details>
+  </section>
+
+  <footer>
+    依据 <code>SKILL.md</code>（band-live-audio-cleaner）整理生成 · 流程细节以 SKILL.md 与 <code>references/mixing-playbook.md</code> 为准。
+  </footer>
+</div>
+
+<script>
+(function(){
+  // ---- 症状 → 主线 ----
+  var ANS = {
+    a1:{t:"主线 A · 音频清理",c:"把「闷/轰/糊/刺/远」原话传进 <code>--feedback</code>；先 <code>analyze</code> 体检，再 <code>--dry-run</code> 看方案。严重发闷/远距离会自动走 6 分轨。",w:"客观频谱只能说明哪里异常，说明不了哪里难听——同一处 −3dB@280Hz 可能是「闷」也可能是「暖」，只有听的人知道。"},
+    a2:{t:"主线 A · 音频清理",c:"先让引擎判性质：50/60Hz 无突出就不是电源哼声，真正的隆起常在 80–150Hz。「一点点」→ 强度 0.42 倍；「很明显」→ 1.3 倍；别动了就 <code>--hum off</code>。",w:"不预设问题：实测 50Hz 突出度只有 +0.3dB 时硬加陷波会挖掉贝斯基频。"},
+    a3:{t:"主线 A · 音频清理",c:"<code>--feedback \"前面有人在说话\"</code> 或 <code>--mute-scope head-tail</code>。引擎会先分轨，<b>只压人声轨</b>，音乐与掌声原样保留。",w:"只按总电平判会失败——掌声往往比演唱还响；没有分轨就不做任何整段静音。"},
+    b1:{t:"主线 B · 多素材整理",c:"<code>material_organize.py align → segments → cut --auto-roles</code>。先预览再 <code>--run</code>。",w:"硬边界：禁止分轨、禁止任何音频处理、禁止生成音频成品；只按时间码截取，原素材只读。"},
+    b2:{t:"主线 B · 多素材整理",c:"立刻切到分支 B，不要在 A 里做音频处理。",w:"一轮只走一条主线，不要在同一轮里既「禁止音频处理」又做合成。"},
+    c1:{t:"主线 C · 多源择优合成",c:"前提是同一首歌且已对齐（>0.15s 偏差会被拦截）。<code>analyze → stems → select → master --compare-single</code>。",w:"不做盲目平均：同源不同机位有亚毫秒时差，平均会梳状滤波；逐轨硬选最稳。"},
+    e1:{t:"主线 E · 指定声部合成",c:"<code>stem_assign.py template → parse → 确认表给用户点头 → run</code>。",w:"用户声明优先于机器猜测：用户说「这段是鼓」，这段录音本身就是鼓轨，绝不再对整条分轨。"},
+    d1:{t:"主线 D · 视频歌词",c:"按优先级：用户歌词 → 按歌名搜同步歌词 → 试识别反查 → 全文识别。",w:"有歌名却直接全文识别 = 错。机器识别会错字（实测把「鼓点」听成「古典」）。"}
+  };
+  var chips = document.querySelectorAll("#chips .chip");
+  var box = document.getElementById("answer");
+  chips.forEach(function(btn){
+    btn.addEventListener("click", function(){
+      chips.forEach(function(b){b.classList.remove("on");});
+      btn.classList.add("on");
+      var a = ANS[btn.dataset.k];
+      box.innerHTML = '<div class="ah">'+a.t+'</div><div>'+a.c+'</div><div class="why">为什么：'+a.w+'</div>';
+    });
+  });
+
+  // ---- tabs ----
+  var tabs = document.querySelectorAll("#tabs .tab");
+  tabs.forEach(function(t){
+    t.addEventListener("click", function(){
+      tabs.forEach(function(x){x.classList.remove("on");});
+      document.querySelectorAll(".pane").forEach(function(p){p.classList.remove("on");});
+      t.classList.add("on");
+      document.getElementById(t.dataset.p).classList.add("on");
+    });
+  });
+
+  // ---- copy ----
+  document.querySelectorAll(".copy").forEach(function(btn){
+    btn.addEventListener("click", function(){
+      var code = btn.parentElement.querySelector("code");
+      var txt = code ? code.innerText : "";
+      var done = function(){ var o = btn.textContent; btn.textContent = "已复制"; setTimeout(function(){btn.textContent = o;}, 1200); };
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(txt).then(done, function(){});
+      } else {
+        var ta = document.createElement("textarea");
+        ta.value = txt; document.body.appendChild(ta); ta.select();
+        try { document.execCommand("copy"); done(); } catch(e){}
+        document.body.removeChild(ta);
+      }
+    });
+  });
+})();
+</script>
+</body>
+</html>

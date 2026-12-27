@@ -8,12 +8,16 @@
   analyze  三源/多源客观体检 + 对齐校验（响度、动态、削波、频段、立体声、SNR 代理）
   stems    用 demucs htdemucs_6s 对每个源做 6 分轨（需 audioclean 工具环境）
   select   逐声部按「有效信号 SNR + 活跃度 + 削波/反相惩罚」打分，选最优来源
-  master   重组 6 轨 → 轻母带（高通/胶水压缩/宽度）→ 两遍 loudnorm 定响度 → 交付
+  master   重组 6 轨 → 修复高通 + 混音宽度 → 母带（ac_core/master.py：母线压缩 →
+           线性增益定响度 → 过采样真峰值限幅）→ 交付
   run      一键顺序执行
 
 硬规则：
   - 对齐不过关（偏移 > 0.05s）禁止合成，先去用 material_organize.py align 对齐。
-  - 响度目标必须用 ffmpeg two-pass loudnorm（参考实现），不用自算 LUFS 定增益。
+  - 响度与真峰值由**统一母带实现**（ac_core/master.py）负责，与主线 A 同一口径；
+    不用 loudnorm —— 它在受真峰值限制时会回退动态模式，把现场动态压扁。
+  - 重组后禁止硬削波（np.clip）：超 0dBFS 只做线性缩放，削波失真母带修不回来。
+  - 28Hz 高通属于**修复**、立体声宽度属于**混音**，都不进母带链。
   - 分轨来源之间不做盲目平均，避免亚毫秒时差导致梳状滤波；逐轨择优硬选。
   - 不改动任何输入文件。
 """
@@ -21,6 +25,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import subprocess
 import sys
@@ -29,11 +34,14 @@ from pathlib import Path
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from ac_core import media  # noqa: E402
+from ac_core import master as ac_master   # noqa: E402  统一母带实现
+from ac_core import media                 # noqa: E402
 
 SR_STEM = 44100
 STEMS = ("drums", "bass", "other", "vocals", "guitar", "piano")
 TOOLENV = Path.home() / ".workbuddy/toolenvs/audioclean/.venv/bin"
+STEM_MODEL = os.environ.get("AUDIOCLEAN_STEM_MODEL", "bs_6stem_fixed")
+BS6_CLI = Path(__file__).resolve().parent / "ac_core" / "bs_roformer.py"
 
 
 def db(v: float) -> float:
@@ -198,8 +206,8 @@ def cmd_analyze(args) -> None:
 
 
 def stem_dir(work: Path, src: Path) -> Path:
-    """demucs 输出目录：<work>/stems/htdemucs_6s/<src.stem>/"""
-    return work / "stems" / "htdemucs_6s" / src.stem
+    """分轨输出目录：<work>/stems/<STEM_MODEL>/<src.stem>/"""
+    return work / "stems" / STEM_MODEL / src.stem
 
 
 def cmd_stems(args) -> None:
@@ -210,9 +218,13 @@ def cmd_stems(args) -> None:
         if out.exists() and all((out / f"{s}.wav").exists() for s in STEMS) and not args.force:
             print(f"已存在，跳过 {f.name}", flush=True)
             continue
-        print(f"分轨 {f.name} ...", flush=True)
-        sh([_tool_python(), "-m", "demucs", "-n", "htdemucs_6s", "-d", args.device,
-            "-o", str(work / "stems"), str(f)])
+        print(f"分轨 {f.name}（{STEM_MODEL}）...", flush=True)
+        if STEM_MODEL.startswith("bs_6stem"):
+            sh([_tool_python(), str(BS6_CLI), str(f), str(work / "stems"),
+                "--model", STEM_MODEL, "--device", args.device])
+        else:
+            sh([_tool_python(), "-m", "demucs", "-n", STEM_MODEL, "-d", args.device,
+                "-o", str(work / "stems"), str(f)])
     print("分轨完成。")
 
 
@@ -235,13 +247,17 @@ def stem_score(path: Path) -> dict:
 
 
 def resolve_files(args) -> list[Path]:
-    """select/master 允许不传 files，从 <work>/stems/htdemucs_6s/ 自动发现。"""
+    """select/master 允许不传 files，从 <work>/stems/<STEM_MODEL>/ 自动发现。"""
     if getattr(args, "files", None):
         return [Path(f).resolve() for f in args.files]
     work = Path(args.work)
-    root = work / "stems" / "htdemucs_6s"
+    root = work / "stems" / STEM_MODEL
     if not root.exists():
-        raise SystemExit(f"找不到分轨目录 {root}，请先运行 stems")
+        legacy = work / "stems" / "htdemucs_6s"
+        if legacy.exists():
+            root = legacy
+        else:
+            raise SystemExit(f"找不到分轨目录 {root}，请先运行 stems")
     return sorted(d for d in root.iterdir() if d.is_dir() and (d / "drums.wav").exists())
 
 
@@ -273,6 +289,11 @@ def cmd_select(args) -> None:
 
 
 def _loudnorm_two_pass(src: Path, dst: Path, target: float, tp: float, lra: float) -> dict:
+    """【已弃用】两遍 loudnorm。母带已统一走 ac_core/master.py。
+
+    保留仅为兼容旧引用（stem_assign 的 import）。不要在新流程里调用：
+    loudnorm 在目标响度受真峰值限制时会回退动态模式，会把现场动态压扁。
+    """
     base = f"loudnorm=I={target}:TP={tp}:LRA={lra}"
     p1 = sh(["ffmpeg", "-hide_banner", "-nostats", "-i", str(src),
              "-af", base + ":print_format=json", "-f", "null", "-"],
@@ -335,18 +356,24 @@ def cmd_master(args) -> None:
     for s in STEMS:
         acc += loaded[s][:n].astype(np.float64)
         used[s] = by_stem[choice[s]].name
-    acc = np.clip(acc, -1.0, 1.0).astype(np.float32)
+    # 严禁硬削波：np.clip(acc,-1,1) 会在母带之前就产生削波失真，母带修不回来。
+    # 这里只做**线性缩放**把峰值压到 -0.2dBFS 以内，响度交给母带重新定标。
+    peak = float(np.abs(acc).max()) if acc.size else 0.0
+    scale_note = None
+    if peak > 0.98:
+        acc = (acc * (0.98 / peak)).astype(np.float32)
+        scale_note = f"重组峰值 {20 * np.log10(peak):+.1f} dBFS 超标 → 线性缩放 " \
+                     f"{20 * np.log10(0.98 / peak):+.1f}dB（不削波）"
     if acc is None:
         raise SystemExit("没有可合成的分轨，请先运行 stems / select")
 
     raw = work / "_hybrid_raw.wav"
     write_wav(raw, acc, sr)
 
-    # 轻母带链：去极低频隆隆(<30Hz) → 胶水压缩 → 轻微立体声宽度
-    filt = [f"highpass=f=28"]
-    if args.glue:
-        filt.append(f"acompressor=threshold=-14dB:ratio={args.glue_ratio}:"
-                    "attack=20:release=150:makeup=1")
+    # ---- 修复 + 混音空间（都不属于母带）----
+    # 28Hz 高通是**修复**动作（去极低频隆隆）；立体声宽度是**混音**动作。
+    # 母带只做母线压缩 / 响度定标 / 真峰值限幅（统一走 ac_core/master.py）。
+    filt = ["highpass=f=28"]
     if args.width > 0:
         # M/S 宽度：side 乘 (1+width)，展开为 pan 的线性系数（ffmpeg pan 不支持括号）
         w = 1.0 + args.width
@@ -358,14 +385,32 @@ def cmd_master(args) -> None:
 
     out = Path(args.out) if args.out else work / "master.wav"
     out.parent.mkdir(parents=True, exist_ok=True)
-    p1 = _loudnorm_two_pass(pre, out, args.lufs, args.tp, args.lra)
+
+    # ---- 母带：与主线 A 同一套实现与口径 ----
+    spec = ac_master.MasterSpec(
+        target_lufs=args.lufs, true_peak_dbtp=args.tp,
+        comp=("light" if args.glue else "off"),
+        comp_params=(dict(threshold_db=-14.0, ratio=float(args.glue_ratio),
+                          attack_ms=20.0, release_ms=150.0, knee=2.0)
+                     if args.glue else None))
+    mres = ac_master.run_master(str(pre), str(out), spec, sample_rate=48000,
+                                channels=2, codec="pcm_s24le", log=print)
     post = media.measure_loudness(str(out))
+    warnings = []
+    if scale_note:
+        warnings.append(scale_note)
+    if getattr(args, "lra", None) is not None and post.get("lra") is not None \
+            and float(args.lra) < float(post["lra"]):
+        warnings.append(
+            f"目标 LRA {args.lra} 小于实测 {post['lra']}：母带不强制压动态"
+            "（压动态会毁掉现场感），该参数仅作记录")
     report = dict(
         sources=[f.name for f in files], stem_choice=used,
         vocal_soften=args.vocal_soften,
         vocal_gain_db=getattr(args, "vocal_gain", 0.0),
-        master_chain=filt + [f"loudnorm two-pass I={args.lufs} TP={args.tp} LRA={args.lra}"],
-        loudnorm_pass1=p1, output_loudness=post, output=str(out),
+        pre_master_chain=filt, master=mres,
+        master_chain=[mres["chain"]],
+        output_loudness=post, output=str(out), warnings=warnings,
     )
 
     if args.compare_single:
@@ -391,16 +436,33 @@ def cmd_master(args) -> None:
             "-af", ",".join(filt), "-ar", "48000", "-ac", "2",
             "-c:a", "pcm_f32le", str(single_pre)])
         single_out = out.with_name(out.stem + "_best_single" + out.suffix)
-        _loudnorm_two_pass(single_pre, single_out, args.lufs, args.tp, args.lra)
+        sres = ac_master.run_master(str(single_pre), str(single_out), spec,
+                                    sample_rate=48000, channels=2,
+                                    codec="pcm_s24le", log=print)
         report["best_single"] = dict(source=best_single, output=str(single_out),
+                                     master=sres,
                                      output_loudness=media.measure_loudness(str(single_out)))
         print(f"对比版（最佳单源 {best_single}）：{single_out}")
 
     (work / "master_report.json").write_text(json.dumps(report, ensure_ascii=False, indent=2))
+
+    if not mres.get("ok"):
+        rejected = Path(str(out) + ".rejected")
+        try:
+            out.replace(rejected)
+        except OSError:
+            rejected = out
+        raise SystemExit(
+            f"母带未达标，已拒绝交付：{mres['lufs']:.1f} LUFS / "
+            f"{mres['true_peak_dbfs']:.1f} dBTP（目标 {mres['target_lufs']:.1f} / "
+            f"{mres['true_peak_limit_dbtp']:.1f}）；未达标产物：{rejected}")
+
     print(f"成品：{out}")
     print(f"逐轨来源：{json.dumps(used, ensure_ascii=False)}")
-    print(f"响度：输入 {p1['measured_I']} LUFS → 输出 {post.get('lufs')} LUFS，"
+    print(f"响度：输入 {mres['lufs_in']} LUFS → 输出 {post.get('lufs')} LUFS，"
           f"TP {post.get('true_peak_dbfs')} dBFS，LRA {post.get('lra')} LU")
+    for w in warnings:
+        print(f"⚠ {w}")
 
 
 def cmd_run(args) -> None:
@@ -430,9 +492,11 @@ def build_parser() -> argparse.ArgumentParser:
             s.add_argument("--out", default=None, help="成品路径（默认 <work>/master.wav）")
             s.add_argument("--compare-single", action="store_true",
                            help="同时输出响度对齐后的「最佳单源」版本供 A/B 对比")
-            s.add_argument("--lufs", type=float, default=-11.0, help="目标积分响度，默认 -11 LUFS")
-            s.add_argument("--tp", type=float, default=-1.0, help="真峰值上限 dBTP")
-            s.add_argument("--lra", type=float, default=11.0, help="目标动态范围 LU")
+            s.add_argument("--lufs", type=float, default=-14.0, help="目标积分响度，默认 -14 LUFS")
+            s.add_argument("--tp", type=float, default=-1.5, help="真峰值上限 dBTP")
+            s.add_argument("--lra", type=float, default=None,
+                           help="动态范围参考值 LU（仅记录：母带不强制压动态，"
+                                "现场录音 LRA 15–25 属正常，压到 6–11 会丢现场感）")
             s.add_argument("--glue", action="store_true", default=True, help="启用轻胶水压缩")
             s.add_argument("--no-glue", dest="glue", action="store_false")
             s.add_argument("--width", type=float, default=0.08, help="额外立体声宽度 0~0.3")

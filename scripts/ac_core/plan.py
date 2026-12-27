@@ -22,6 +22,18 @@ from .analyze import Diagnosis
 from .dsp import EQNode
 from .stems_analysis import INSTRUMENT_STEMS
 
+# 人声轨单独压缩档位：threshold 参考现场分轨 vocals 的 RMS（-24 ~ -28 dBFS）
+# makeup 补偿压缩损失并顺带抬起人声整体响度；与 --vocal-boost 叠加使用。
+VOCAL_COMP_PRESETS: Dict[str, Optional[dict]] = {
+    "off": None,
+    "light": dict(threshold_db=-22.0, ratio=2.0, attack_ms=15.0,
+                  release_ms=150.0, knee_db=6.0, makeup_db=2.5),
+    "medium": dict(threshold_db=-26.0, ratio=3.0, attack_ms=10.0,
+                   release_ms=120.0, knee_db=6.0, makeup_db=4.5),
+    "strong": dict(threshold_db=-28.0, ratio=4.0, attack_ms=8.0,
+                   release_ms=100.0, knee_db=6.0, makeup_db=6.0),
+}
+
 
 @dataclass
 class StemPlan:
@@ -73,11 +85,24 @@ class ProcessPlan:
     expander_threshold_db: float = -42.0
     expander_ratio: float = 2.0
     expander_floor_db: float = -12.0
-    # 母带（mastering）：最后的 glue 混响 + 立体声宽度，位于所有清理之后、响度限幅之前
+    # ---- 混音阶段的空间处理（**不属于母带**）----
+    # 混响与立体声宽度是"把各轨拢成一首歌"的动作，属于混音；母带只做压缩/响度/真峰值。
+    # 渲染链里的位置：所有清理与静音**之后**、母带之前。
+    mix_space_enable: bool = False
+    mix_reverb_wet_db: float = -24.0    # 混音 glue 混响湿声量（-24dB ≈ 4%，几乎听不出）
+    mix_width: float = 0.12             # 混音立体声宽度（0 不变，>0 加宽）
+    mix_strength: str = "light"         # light | medium | off
+    # ---- 母带阶段（mastering）：母线压缩 + 响度定标 + 真峰值限幅，落在最终交付文件上 ----
     master_enable: bool = False
-    master_glue_wet_db: float = -24.0   # glue 混响湿声量（-24dB ≈ 4%，几乎听不出）
-    master_width: float = 0.12          # 立体声宽度（0 不变，>0 加宽）
+    master_comp: str = "light"          # off | light | medium（母线压缩档位）
     master_strength: str = "light"      # light | medium | off
+    # True = 不提响度，目标响度以**清理后的实测值**为准（master off / 存档）。
+    # 绝不能用清理前的原始响度当目标：降噪、EQ 削减、去混响、压人声都会改变能量。
+    keep_source_loudness: bool = False
+    # 仅对人声轨单独加的混响（湿声 dB，0 表示不加）；与母线 glue 分开
+    vocal_reverb_wet_db: float = 0.0
+    # 仅对人声轨单独施加的压缩（off/light/medium/strong 的具体参数，None = 不做）
+    vocal_comp: Optional[dict] = None
     stems: Dict[str, StemPlan] = field(default_factory=dict)
     rationale: List[str] = field(default_factory=list)
     warnings: List[str] = field(default_factory=list)
@@ -115,6 +140,7 @@ class ProcessPlan:
                 "target_lufs": self.target_lufs,
                 "applied_gain_db": round(self.gain_db, 2),
                 "true_peak_limit_dbtp": self.true_peak_limit,
+                "keep_source_loudness": self.keep_source_loudness,
             },
             "spatial": {
                 "mono_bass_below_hz": round(self.mono_bass_below, 1),
@@ -128,11 +154,20 @@ class ProcessPlan:
                 "ratio": round(self.expander_ratio, 2),
                 "floor_db": round(self.expander_floor_db, 1),
             },
+            "mix_space": {
+                "enabled": self.mix_space_enable,
+                "reverb_wet_db": round(self.mix_reverb_wet_db, 1),
+                "stereo_width": round(self.mix_width, 2),
+                "strength": self.mix_strength,
+                "vocal_reverb_wet_db": round(self.vocal_reverb_wet_db, 1),
+            },
+            "vocal_comp": self.vocal_comp,
             "master": {
                 "enabled": self.master_enable,
-                "glue_wet_db": round(self.master_glue_wet_db, 1),
-                "stereo_width": round(self.master_width, 2),
+                "comp": self.master_comp,
                 "strength": self.master_strength,
+                "true_peak_limit_dbtp": self.true_peak_limit,
+                "note": "母带只做母线压缩 + 响度定标 + 真峰值限幅，落在最终交付文件上",
             },
             "dynamic_tone": {
                 "strength": self.tone_strength,
@@ -284,18 +319,28 @@ def build_plan(d: Diagnosis, profile: str = "band-live-video",
                sections=None,
                tone: str = "auto",
                expander: Optional[str] = None,
-               master: Optional[str] = None) -> ProcessPlan:
+               master: Optional[str] = None,
+               master_comp: Optional[str] = None,
+               destination: Optional[str] = None,
+               vocal_boost_db: float = 0.0,
+               vocal_reverb_wet_db: float = 0.0,
+               vocal_comp: str = "off") -> ProcessPlan:
     p = ProcessPlan()
     b = d.band_db
     base_denoise = denoise_override if denoise_override is not None else _denoise_from_snr(d)
 
+    # 存档 / 不提响度：目标以**清理后的实测响度**为准。
+    # 这里记下的只是计划值（用清理前的原始响度），真正的目标在渲染完成后
+    # 由 audioclean.run_one 按裸流实测重定 —— 降噪、EQ 削减、去混响、压人声
+    # 都会改变能量，拿清理前的值当目标必然偏离。
+    p.keep_source_loudness = (profile == "archive" or destination == "archive")
     if target_lufs is not None:
         p.target_lufs = target_lufs
-    elif profile == "archive":
-        # 存档模式：保持原响度，不做整体增益
+        p.keep_source_loudness = False      # 用户显式给了目标 → 不再"保持原响度"
+    elif p.keep_source_loudness:
         p.target_lufs = round(d.lufs, 1)
     else:
-        p.target_lufs = _default_lufs(profile)
+        p.target_lufs = _default_lufs(profile, destination)
 
     # ---- 0) 录制背景：先记下素材从哪来，据此微调整条策略基调 ----
     # 背景不改变「客观测量」，但改变「该往哪使劲」：
@@ -486,32 +531,57 @@ def build_plan(d: Diagnosis, profile: str = "band-live-video",
             p.warnings.append("用户要求去掉结尾讲话，但未能定位音乐结束点"
                               "（可能全曲都是音乐，或结尾一直有乐器）；未做尾段静音")
 
-    # ---- 4.5) 母带（mastering）：最后的 glue 混响 + 立体声宽度 ----
-    # 这是"收尾关"：所有清理（降噪/去混响/EQ/去人声）都做完了，最后给整首歌
-    # 一点点"黏合感"（极轻的混响）与宽度，让分轨重混后"各轨各说各话"的听感重新
-    # 拢成一首。量必须小到"关掉能听出差别、但说不清差在哪"，现场录音尤其不能加多。
-    # 响度提升沿用 target_lufs + 两遍校正 + limiter（见第 5 步），不在这里重复。
-    # 优先级：CLI --master > feedback 诉求 > 默认轻量 glue。
+    # ---- 4.5) 混音空间 + 母带（两者职责必须分开，不许混在一处）----
+    # 混音空间：极轻的混响与宽度，把分轨重混后"各轨各说各话"的听感重新拢成一首。
+    #   量必须小到"关掉能听出差别、但说不清差在哪"，现场录音尤其不能加多。
+    #   渲染链位置：所有清理与静音**之后**、母带之前（见 ac_core/pipeline.py）。
+    # 母带：母线压缩 + 响度定标 + 真峰值限幅，落在最终交付文件上（见 ac_core/master.py）。
+    # 优先级：CLI --master > feedback 诉求 > 默认轻量。
     _want_master = _decide_master(d, feedback, master, context)
     p.master_enable = bool(_want_master[0])
     p.master_strength = _want_master[1]
     if p.master_enable:
-        if p.master_strength == "medium":
-            p.master_glue_wet_db = -18.0
-            p.master_width = 0.25
+        p.mix_space_enable = True
+        p.mix_strength = _want_master[1]
+        if p.mix_strength == "medium":
+            p.mix_reverb_wet_db = -18.0
+            p.mix_width = 0.25
         else:
-            p.master_glue_wet_db = -24.0
-            p.master_width = 0.12
+            p.mix_reverb_wet_db = -24.0
+            p.mix_width = 0.12
+        # 低 SNR / 机内麦：只收敛混响湿声，不关母带与响度统一
+        if d.snr_db < 25 or (context is not None and getattr(context, "gear", "") in ("手机", "机内麦")):
+            p.mix_reverb_wet_db = min(p.mix_reverb_wet_db, -28.0)
+            p.mix_width = min(p.mix_width, 0.08)
+        p.master_comp = "medium" if p.master_strength == "medium" else "light"
+        if master_comp:                       # CLI 显式覆盖压缩档位
+            p.master_comp = master_comp
         p.rationale.append(_want_master[2])
+        p.rationale.append(
+            f"混音空间：混响 {p.mix_reverb_wet_db:.0f}dB 湿声 + 立体声宽度 +{p.mix_width:.2f}"
+            "（属于混音阶段，不进母带）")
+        p.rationale.append(
+            f"母带：母线压缩 {p.master_comp} + 响度定标 {p.target_lufs:.1f} LUFS + "
+            f"真峰值限幅 {p.true_peak_limit:.1f} dBTP（在最终交付文件上完成）")
     else:
-        p.rationale.append(_want_master[2] or "未启用母带 glue（保守，避免现场录音变糊）")
+        # 不做母带 → 也不提高响度：目标以**清理后实测**为准
+        p.mix_space_enable = False
+        p.master_comp = "off"
+        if target_lufs is None:
+            p.keep_source_loudness = True
+            p.target_lufs = round(d.lufs, 1)
+        p.rationale.append(_want_master[2] or "只做清理、不做母带，也不提高响度")
 
     # ---- 5) 响度 ----
+    # 注意：p.gain_db 只是**计划增益**，渲染链不再施加它。
+    # 整体增益统一交给母带阶段（ac_core/master.py）在最终交付文件上做，
+    # 这样增益不会散落在两处，母带也能基于定稿文件独立重跑。
     p.gain_db = p.target_lufs - d.lufs
     if abs(p.gain_db) > 0.4:
         p.rationale.append(
             f"响度 {d.lufs:.1f} LUFS → 目标 {p.target_lufs:.1f} LUFS，"
-            f"整体增益 {p.gain_db:+.1f}dB，末端限幅至 {p.true_peak_limit:.1f} dBTP")
+            f"计划整体增益 {p.gain_db:+.1f}dB（由母带阶段在交付文件上施加并闭环校正），"
+            f"真峰值限幅 {p.true_peak_limit:.1f} dBTP")
     if d.clip_ratio > 1e-5:
         p.warnings.append(
             f"检测到削波（约 {d.clip_ratio * 1e6:.0f} ppm 样本）——源文件已失真；"
@@ -561,6 +631,24 @@ def build_plan(d: Diagnosis, profile: str = "band-live-video",
     # 但报告里仍要留下用户意图，否则两轮之间无法对照。
     if feedback is not None and not p.feedback:
         p.feedback = feedback.as_dict()
+
+    # ---- 9) 人声单独突出 + 人声单独混响（仅 vocals 轨，不动乐器轨） ----
+    if vocal_boost_db and "vocals" in p.stems:
+        p.stems["vocals"].gain_db = round(p.stems["vocals"].gain_db + vocal_boost_db, 2)
+        p.rationale.append(f"人声突出：vocals 轨电平额外 {vocal_boost_db:+.1f}dB（乐器轨不动）")
+    if vocal_reverb_wet_db < 0:
+        p.vocal_reverb_wet_db = round(vocal_reverb_wet_db, 1)
+        p.rationale.append(
+            f"人声单独混响：仅 vocals 轨加短 Schroeder 混响（湿声 {vocal_reverb_wet_db:.1f}dB），"
+            "不糊乐器与底噪")
+    comp = VOCAL_COMP_PRESETS.get(vocal_comp)
+    if comp is not None:
+        p.vocal_comp = dict(comp)
+        p.rationale.append(
+            f"人声单独压缩（{vocal_comp}）：仅 vocals 轨 {comp['ratio']:.1f}:1 压缩，"
+            f"阈值 {comp['threshold_db']:.0f}dBFS、软膝 {comp['knee_db']:.0f}dB、"
+            f"attack {comp['attack_ms']:.0f}ms / release {comp['release_ms']:.0f}ms、"
+            f"makeup {comp['makeup_db']:+.1f}dB（收紧人声动态并抬响度，乐器轨不动）")
 
     return p
 
@@ -763,14 +851,20 @@ def _apply_feedback(p: ProcessPlan, d: Diagnosis, fb) -> None:
             f"这是「相对上一轮」的净增减，不是在原方案上再乘一次系数")
 
 
-def _default_lufs(profile: str) -> float:
+def _default_lufs(profile: str, destination: Optional[str] = None) -> float:
+    if destination == "social":
+        return -14.0        # 发社交媒体：统一响度
+    if destination == "teaching":
+        return -16.0
+    if destination == "archive":
+        return -70.0        # 特殊：保持原响度
     return {
-        "band-live-video": -16.0,
+        "band-live-video": -14.0,
         "band-live-audio": -14.0,
-        "rehearsal-room": -16.0,
+        "rehearsal-room": -14.0,
         "gentle": -16.0,
-        "archive": -70.0,   # 特殊：保持原响度
-    }.get(profile, -16.0)
+        "archive": -70.0,
+    }.get(profile, -14.0)
 
 
 def _denoise_from_snr(d: Diagnosis) -> float:
@@ -841,49 +935,32 @@ def _expander_threshold_for(d: Diagnosis) -> float:
 def _decide_master(d: Diagnosis, feedback, master_opt: Optional[str], context=None) -> Tuple[bool, str, str]:
     """决定是否启用母带（mastering）环节，返回 (enable, strength, rationale)。
 
-    定位：**轻量 glue**——极轻的母线混响 + 微调立体声宽度，让整首歌"黏"起来。
-    现场录音本身已有房间混响，加多了会"假、糊"，所以默认只做 light，且
-    SNR 很脏（<25dB）时干脆关掉（glue 混响会把底噪也"糊"一遍）。
-
-    优先级：CLI --master > feedback 诉求 > 录制背景倾向 > 默认轻量 glue。
+    用户口径：**Master = 清理之后的母带处理（统一响度 + 提响度 + 极轻 glue）**。
+    默认开启；只有用户明确说「不需要 / 只清理」才关闭，且关闭时不提响度。
+    录制背景与低 SNR 只用于收敛 glue 湿声量，不再偷偷关掉母带与响度统一。
     """
     # 1) CLI 显式开关
     if master_opt == "off":
-        return False, "off", "用户要求关闭母带（--master off）→ 保留清理后的原样，不加混响/宽度"
+        return False, "off", "用户要求不做母带（--master off）→ 只清理、不提响度"
     if master_opt == "on":
-        return True, "light", ("用户要求启用母带（--master on）→ 加极轻的 glue 混响"
-                               "（-24dB 湿声）与轻度立体声宽度，把整首歌拢成一体")
+        return True, "light", ("用户要求做母带（--master on）→ 清理后统一响度、适度提响度，"
+                               "并加极轻 glue 与立体声宽度把整首歌拢成一体")
     if master_opt == "medium":
-        return True, "medium", ("用户要求母带中等空间感（--master medium）→ glue 混响"
-                                "（-18dB 湿声）与更明显的立体声加宽")
+        return True, "medium", ("用户要求母带中等空间感（--master medium）→ 统一响度 + "
+                                "glue 混响（-18dB 湿声）与更明显的立体声加宽")
 
     # 2) feedback 诉求
     want_master = getattr(feedback, "master", None) if feedback is not None else None
-    # 同上：0.0 是"没提过"，不能当成"要求关闭母带"。
     if want_master is not None and want_master != 0:
         if want_master < 0:
-            return False, "off", "用户要求不加母带混响 → 保留原始听感"
+            return False, "off", "用户要求不做母带/只清理 → 保留原响度，不提响度"
         strength = "medium" if want_master >= 2 else "light"
-        return True, strength, ("用户反馈需要母带感/空间/黏合 → 启用母带 glue 混响"
-                                "（" + ("-18dB" if strength == "medium" else "-24dB") + " 湿声）")
+        return True, strength, ("用户反馈需要母带/响度统一 → 启用母带处理（"
+                                + ("-18dB" if strength == "medium" else "-24dB") + " 湿声 glue）")
 
-    # 3) 录制背景倾向：手机/远距离直录 → 关（会糊底噪）；纯内录 → 放心加
-    if context is not None and not getattr(context, "empty", True):
-        method = context.recording_method
-        gear = context.gear
-        distance = context.distance
-        if gear in ("手机", "机内麦") or method == "手机直录" or (
-                method == "现场拾音" and distance == "远"):
-            return False, "off", (
-                f"录制背景为「{gear or method}{'（远距离）' if distance == '远' else ''}」"
-                f"→ 底噪多藏在压缩里，母带 glue 会把它糊一遍 → 不加混响，只保留清理结果")
-
-    # 4) 默认：轻量 glue（但 SNR 太脏时关掉，避免把底噪也糊一遍）
-    if d.snr_db < 25:
-        return False, "off", (f"底噪 SNR {d.snr_db:.1f}dB 偏低，母带 glue 混响会把底噪"
-                              f"也「糊」一遍 → 不加混响，只保留清理结果")
-    return True, "light", ("母带 glue：极轻的母线混响（-24dB 湿声、短 RT）+ 轻度立体声宽度，"
-                           "把分轨重混后各轨各说各话的听感重新拢成一首（几乎听不出加了混响）")
+    # 3) 默认：做母带（除用户说不需要）。低 SNR / 机内麦只收敛 glue，不关响度统一。
+    return True, "light", ("默认母带：清理后统一响度并适度提响度 + 极轻 glue 与立体声宽度"
+                           "（除非用户明确说只清理、不要 Master）")
 
 
 

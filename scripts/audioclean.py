@@ -5,20 +5,40 @@
 ----
   python3 scripts/audioclean.py analyze  <文件|目录>            # 只体检，不改动
   python3 scripts/audioclean.py run      <文件|目录> [选项]     # 清理并输出
+  python3 scripts/audioclean.py master   <定稿音频> [选项]      # 只重做母带（不重跑清理/分轨）
+  python3 scripts/audioclean.py mux      <原视频> <确认的WAV>   # 视频第二步：回封
+  python3 scripts/audioclean.py clean    <目录> [--yes]         # 清理中间文件（默认预演）
   python3 scripts/audioclean.py bootstrap [--extra]             # 安装分轨环境（demucs）
   python3 scripts/audioclean.py guide                           # 小白入口：选择题 + 声明示例
   python3 scripts/audioclean.py feedback-help                   # 打印听感访谈话术
   python3 scripts/audioclean.py context-help                    # 打印录制背景访谈话术
 
+产物落盘（硬规则）
+----------------
+  * 结果默认写在**源文件所在目录**（`--out` 可改）。
+  * 分轨产物落盘到 `<结果根>/<源名>_stems/`（含 stems.json 清单），是全程产物：
+    换权重、重跑母带、做声明合成都直接复用，默认不重跑分轨（`--re-separate` 强制重分）。
+  * 清理定稿 `<源名>_premaster.wav`、母带成品、报告一律保留——用户要听最终结果。
+  * 中间文件 `<源名>_work/` 默认也保留，只有 `--clean-temp` 或 `clean` 子命令才清理。
+
+视频两阶段（硬规则）
+--------------------
+  * 视频输入在 run 阶段**一律只输出清理后的 WAV**（--audio-only 默认开启，可省略），
+    让用户先试听；用户确认后再用 `mux <原视频> <确认的WAV>` 合成视频。
+  * 纯音频输入不需要这一步，直接产出成品音频。
+
 常用示例
 --------
-  # 直接清理，自动判断
-  python3 scripts/audioclean.py run 现场录像.mp4 --out ./cleaned
+  # 视频第一步：只出音频供试听（结果、分轨、定稿都落在素材旁边）
+  python3 scripts/audioclean.py run 现场录像.mp4
 
   # 告诉它你听到的问题
   python3 scripts/audioclean.py run 现场录像.mp4 --feedback "太闷，鼓听不清，前面有人在说话"
 
-  # 指定做 6 分轨后逐轨处理（需要 demucs）
+  # 用户试听确认后的第二步：把已确认的 WAV 原样贴回画面
+  python3 scripts/audioclean.py mux 现场录像.mp4 现场录像_clean.wav
+
+  # 指定做 6 分轨后逐轨处理（需要 demucs），分轨落在 <源名>_stems/
   python3 scripts/audioclean.py run ./素材目录 --stems force --extract guitar,piano
 
   # 只要诊断报告，不落盘
@@ -30,14 +50,14 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import subprocess
 import sys
-import tempfile
 import time
 import traceback
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from ac_core import media, pipeline, sections as sections_mod, stems_analysis
+from ac_core import master, media, pipeline, sections as sections_mod, stems_analysis
 from ac_core.analyze import diagnose
 from ac_core.intent import (apply_tune, context_prompt, feedback_prompt, load_tune,
                             parse_context, parse_feedback)
@@ -59,15 +79,142 @@ def _log(msg: str, quiet: bool = False):
         print(msg, flush=True)
 
 
-def _out_path(src: str, out_root: str, in_root: str, ext: str) -> str:
+def _out_path(src: str, out_root: str, in_root: str, ext: str,
+              suffix: str = "_clean") -> str:
     base = os.path.splitext(os.path.basename(src))[0]
     if in_root and os.path.isdir(in_root):
         rel = os.path.relpath(os.path.dirname(src), in_root)
         sub = "" if rel == "." else rel
     else:
         sub = ""
-    name = f"{base}_clean{ext}"
-    return os.path.join(out_root, sub, name)
+    return os.path.join(out_root, sub, f"{base}{suffix}{ext}")
+
+
+def _stage_sidecar(out_path: str) -> str:
+    """清理阶段与母带阶段之间的交接单：母带据此知道定稿文件、目标与实测。"""
+    return os.path.splitext(out_path)[0] + ".stage.json"
+
+
+# --------------------------------------------------------------------------
+# 产物落盘规则（硬规则）
+# --------------------------------------------------------------------------
+# 1) 结果默认写在**源文件所在目录**（--out 可改）。
+# 2) 分轨产物是全程都要用的重要文件：默认落盘到 <结果根>/<源名>_stems/，
+#    并写 stems.json 清单；后续阶段（重跑母带、换分轨权重、声明合成）一律复用它。
+# 3) 清理定稿 <源名>_premaster.wav、母带成品、报告一律保留——用户要听最终结果。
+# 4) 中间文件（<源名>_work/ 里的裸流）默认也保留，只有用户明确要求才清理：
+#    运行中加 --clean-temp，或事后用 `audioclean.py clean <路径> --yes`。
+
+STEM_MANIFEST = "stems.json"
+WORK_SUFFIX = "_work"
+STEMS_SUFFIX = "_stems"
+
+
+def _src_dir(src: str) -> str:
+    return os.path.dirname(os.path.abspath(src)) or "."
+
+
+def _base_name(src: str) -> str:
+    return os.path.splitext(os.path.basename(src))[0]
+
+
+def _stems_root(src: str, args, out_root: str, in_root: str) -> str:
+    """分轨产物目录。默认跟着结果走（--out 指定则在其下），--stems-dir 可单独指定。"""
+    root = getattr(args, "stems_dir", None) or out_root
+    return _out_path(src, root, in_root, "", suffix=STEMS_SUFFIX)
+
+
+def _dir_size(path: str) -> str:
+    total = 0
+    for root, _dirs, files in os.walk(path):
+        for f in files:
+            try:
+                total += os.path.getsize(os.path.join(root, f))
+            except OSError:
+                pass
+    for unit in ("B", "KB", "MB", "GB"):
+        if total < 1024 or unit == "GB":
+            return f"{total:.0f}{unit}" if unit == "B" else f"{total:.1f}{unit}"
+        total /= 1024.0
+    return f"{total:.1f}GB"
+
+
+def _persist_stems(stems: dict, stem_dir: str, src: str, args) -> dict:
+    """把分轨从临时目录转成正式产物：<stem_dir>/<声部>.wav + stems.json 清单。
+
+    之后所有阶段都读这份落盘文件，不再依赖临时目录——分轨重跑一次要几十分钟，
+    丢了就得从头再来。
+    """
+    os.makedirs(stem_dir, exist_ok=True)
+    saved: dict = {}
+    for name, p in stems.items():
+        dst = os.path.join(stem_dir, f"{name}.wav")
+        r = subprocess.run(["ffmpeg", "-v", "error", "-y", "-nostdin", "-i", p,
+                            "-c:a", "pcm_s24le", dst], capture_output=True, text=True)
+        if r.returncode != 0:
+            raise media.MediaError(f"保存分轨 {name} 失败：{r.stderr.strip()[:200]}")
+        saved[name] = dst
+    manifest = {
+        "source": os.path.abspath(src),
+        "source_name": os.path.basename(src),
+        "model": getattr(args, "model", None),
+        "two_stems": getattr(args, "two_stems", None),
+        "device": getattr(args, "device", "auto"),
+        "stems": saved,
+        "created": time.strftime("%Y-%m-%d %H:%M:%S"),
+        "note": "分轨是全程产物：换权重、重跑母带、做声明合成都直接复用本目录，不要删。",
+    }
+    try:
+        with open(os.path.join(stem_dir, STEM_MANIFEST), "w", encoding="utf-8") as fh:
+            json.dump(manifest, fh, ensure_ascii=False, indent=2)
+    except OSError as e:
+        _log(f"      ⚠ 分轨清单写入失败（分轨本身已保存）：{e}", getattr(args, "quiet", False))
+    return saved
+
+
+def _load_stems_manifest(stem_dir: str, src: str, args) -> dict:
+    """已有分轨能复用就复用。校验：清单存在、文件齐全、源文件与模型一致、时长对得上。"""
+    mf = os.path.join(stem_dir, STEM_MANIFEST)
+    if not os.path.isfile(mf):
+        return {}
+    try:
+        with open(mf, encoding="utf-8") as fh:
+            m = json.load(fh)
+    except (OSError, ValueError):
+        return {}
+    files = m.get("stems") or {}
+    if not files or not all(os.path.isfile(p) for p in files.values()):
+        return {}
+    if m.get("source_name") != os.path.basename(src):
+        return {}
+    if m.get("model") != getattr(args, "model", None):
+        return {}
+    if m.get("two_stems") != getattr(args, "two_stems", None):
+        return {}
+    try:
+        dur_src = media.probe(src).duration
+        dur_st = min(media.probe(p).duration for p in files.values())
+    except Exception:
+        return {}
+    if abs(dur_src - dur_st) > 0.25:
+        return {}
+    return files
+
+
+def _trash(path: str) -> bool:
+    """删除一律走系统废纸篓，绝不 rm。找不到废纸篓通道就拒绝执行。"""
+    import shutil as _sh
+    for cmd in (["trash"], ["trash-put"], ["gio", "trash"]):
+        exe = _sh.which(cmd[0])
+        if exe:
+            r = subprocess.run([exe] + cmd[1:] + [path], capture_output=True, text=True)
+            return r.returncode == 0
+    if sys.platform == "darwin":
+        script = ('tell application "Finder" to delete POSIX file '
+                  f'"{os.path.abspath(path)}"')
+        r = subprocess.run(["osascript", "-e", script], capture_output=True, text=True)
+        return r.returncode == 0
+    return False
 
 
 def _decide_stems(diag, plan, opts, quiet, fb=None) -> tuple:
@@ -173,7 +320,12 @@ def run_one(src: str, args, out_root: str, in_root: str, index: int, total: int)
                           sections=sec_obj,
                           tone=getattr(args, "dynamic_tone", "auto"),
                           expander=getattr(args, "expander", "auto"),
-                          master=getattr(args, "master", "auto"))
+                          master=getattr(args, "master", "on"),
+                          master_comp=getattr(args, "master_comp", None),
+                          destination=getattr(args, "destination", None),
+                          vocal_boost_db=getattr(args, "vocal_boost", 0.0) or 0.0,
+                          vocal_reverb_wet_db=getattr(args, "vocal_reverb", 0.0) or 0.0,
+                          vocal_comp=getattr(args, "vocal_comp", "off"))
         if fb.unknowns and not quiet:
             _log(f"      ⚠ 有听感描述没听懂：{fb.unknowns}（已忽略，可用标准说法重述）", quiet)
 
@@ -196,14 +348,30 @@ def run_one(src: str, args, out_root: str, in_root: str, index: int, total: int)
                            "diagnosis": diag.as_dict()})
             return result
 
-        ext = os.path.splitext(src)[1].lower()
+        mux_video = bool(getattr(args, "mux_video", False))
+        if mux_video:
+            raise media.MediaError(
+                "--mux-video 已停用：禁止跳过音频确认直接合成视频。"
+                "请先 `audioclean.py run <原视频> --audio-only` 输出 WAV 供试听，"
+                "确认后用 `audioclean.py mux <原视频> <确认的WAV>` 回封视频。")
+        # 硬性流程：视频素材在 run 阶段一律只出音频（--audio-only 是默认且可省略），
+        # 绝不在用户试听确认前合成视频；纯音频素材不触发这一步。
+        audio_only = bool(getattr(args, "audio_only", False)) or diag.info.is_video
         if diag.info.is_video:
-            out_ext = ".mp4" if ext in (".mp4", ".mov", ".m4v", ".mkv", ".avi", ".webm", ".ts") else ext
-            if ext in (".mov", ".mkv"):
-                out_ext = ext  # 保留原容器，避免流不兼容
+            _log("      视频素材：第一步只输出 WAV 供试听确认；"
+                 "确认后用 `audioclean.py mux <原视频> <确认的WAV>` 回封视频", quiet)
+
+        stage = getattr(args, "stage", "all")
+        if stage == "clean" or audio_only or not diag.info.is_video:
+            out_ext = ".wav"      # 音频阶段 / 视频第一阶段 / 纯音频素材：不合成视频
         else:
-            out_ext = ".wav"
+            ext = os.path.splitext(src)[1].lower()
+            out_ext = ext if ext in (".mov", ".mkv") else (
+                ".mp4" if ext in (".mp4", ".m4v", ".avi", ".webm", ".ts") else ext)
         out_path = _out_path(src, out_root, in_root, out_ext)
+        premaster_path = _out_path(src, out_root, in_root, ".wav", suffix="_premaster")
+        if stage == "clean":
+            out_path = premaster_path     # 只清理：产物就是「已定稿的混音」
         if os.path.exists(out_path) and not args.force:
             _log(f"      跳过（已存在，--force 覆盖）：{out_path}", quiet)
             result.update({"status": "skipped", "output": out_path})
@@ -211,32 +379,49 @@ def run_one(src: str, args, out_root: str, in_root: str, index: int, total: int)
 
         degraded = []
         saved_stems: dict = {}
+        stem_dir = _stems_root(src, args, out_root, in_root)
         use_stems, why = _decide_stems(diag, plan, args, quiet, fb=fb)
-        if use_stems and pipeline.find_demucs() is None:
+        if use_stems and not pipeline.separator_available():
             use_stems = False
-            degraded.append("未安装 demucs，已降级为「整体处理（Tier 0）」。"
+            degraded.append("未安装分轨后端（BS-RoFormer / demucs），已降级为「整体处理（Tier 0）」。"
                             "要启用 6 分轨请运行 scripts/bootstrap.sh")
-            _log("      ⚠ 未找到 demucs → 降级为整体处理", quiet)
+            _log("      ⚠ 未找到分轨后端 → 降级为整体处理", quiet)
         if use_stems:
             _log(f"      分轨：{why}", quiet)
         mode = "6 分轨逐轨处理 + 重混" if use_stems else "整体处理（Tier 0）"
 
-        tmp = tempfile.mkdtemp(prefix="audioclean_")
+        # 中间文件目录：跟着结果走（--out 指定则在其下，否则源文件所在目录），
+        # 跑完**保留**。只有用户明确要求（--clean-temp 或事后 `audioclean.py clean`）才清理。
+        work_dir = getattr(args, "work", None)
+        if work_dir:
+            os.makedirs(work_dir, exist_ok=True)
+        tmp = _out_path(src, work_dir or out_root, in_root, "", suffix=WORK_SUFFIX)
+        os.makedirs(tmp, exist_ok=True)
         raw = os.path.join(tmp, "audio.f32")
         stems = {}
         raw_sr = None
         try:
             if use_stems:
-                stem_root = os.path.join(tmp, "stems")
-                try:
-                    stems = pipeline.separate(src, stem_root, model=args.model,
-                                              two_stems=args.two_stems,
-                                              device=args.device)
-                    _log(f"      分轨完成：{', '.join(sorted(stems))}", quiet)
-                except media.MediaError as e:
-                    degraded.append(f"分轨失败，已降级为整体处理：{e}")
-                    _log(f"      ⚠ 分轨失败 → 降级：{e}", quiet)
-                    use_stems = False
+                reused = ({} if getattr(args, "re_separate", False)
+                          else _load_stems_manifest(stem_dir, src, args))
+                if reused:
+                    stems = reused
+                    _log(f"      复用已有分轨（跳过重分）：{stem_dir}/", quiet)
+                else:
+                    try:
+                        raw_stems = pipeline.separate(src, os.path.join(tmp, "stems"),
+                                                      model=args.model,
+                                                      two_stems=args.two_stems,
+                                                      device=args.device)
+                        _log(f"      分轨完成：{', '.join(sorted(raw_stems))}", quiet)
+                        # 分轨是全程产物：立刻落盘，之后所有阶段都读这份文件
+                        stems = _persist_stems(raw_stems, stem_dir, src, args)
+                        _log(f"      分轨已保存：{stem_dir}/（含 {STEM_MANIFEST}）", quiet)
+                    except media.MediaError as e:
+                        degraded.append(f"分轨失败，已降级为整体处理：{e}")
+                        _log(f"      ⚠ 分轨失败 → 降级：{e}", quiet)
+                        use_stems = False
+                saved_stems = dict(stems)
 
             profiles: dict = {}
             tail_region = None
@@ -263,7 +448,12 @@ def run_one(src: str, args, out_root: str, in_root: str, index: int, total: int)
                                   sections=sec_obj,
                                   tone=getattr(args, "dynamic_tone", "auto"),
                                   expander=getattr(args, "expander", "auto"),
-                                  master=getattr(args, "master", "auto"))
+                                  master=getattr(args, "master", "on"),
+                                  master_comp=getattr(args, "master_comp", None),
+                                  destination=getattr(args, "destination", None),
+                                  vocal_boost_db=getattr(args, "vocal_boost", 0.0) or 0.0,
+                                  vocal_reverb_wet_db=getattr(args, "vocal_reverb", 0.0) or 0.0,
+                                  vocal_comp=getattr(args, "vocal_comp", "off"))
                 _log_stem_table(profiles, plan, quiet)
                 if _mend is not None:
                     _log(f"      结构：乐器活跃 {_mstart:.2f}–{_mend:.2f}s / 总长 {diag.duration:.2f}s"
@@ -287,61 +477,94 @@ def run_one(src: str, args, out_root: str, in_root: str, index: int, total: int)
                 info = pipeline.render_tier0(src, diag, plan, raw)
                 _log(f"      渲染：{info['seconds']}s", quiet)
 
-            # 第二遍响度校正 + 峰值保护
-            # 1) EQ/降噪会改变整体能量，一次性增益必然偏 1-3dB → 补差值
-            # 2) 重混可能让峰值超过 0dBFS（分轨相加、频段重叠），
-            #    若只靠末端 limiter，会被硬压十几 dB 产生失真；
-            #    这里先退增益，宁可响度略低也不让 limiter 干重活。
+            # ---- 定稿：渲染裸流 → float WAV（母带阶段的输入）----
+            # 清理链不做整体增益、不做限幅；响度与真峰值全部留给母带，
+            # 这样母带可以基于定稿文件独立重跑（换目标不必重跑分轨与清理）。
             raw_fs = raw_sr or diag.sample_rate
-            extra_gain = 0.0
-            raw_m = media.measure_raw_loudness(raw, raw_fs, diag.channels)
-            if raw_m.get("lufs") is not None:
-                delta = plan.target_lufs - float(raw_m["lufs"])
-                peak = raw_m.get("true_peak_dbfs")
-                if peak is not None and (peak + delta) > (plan.true_peak_limit + 0.5):
-                    capped = plan.true_peak_limit - float(peak)
-                    plan.warnings.append(
-                        f"重混后峰值 {peak:.1f}dBFS 偏高，为免限幅器过度压缩，"
-                        f"增益从 {delta:+.1f}dB 收敛到 {capped:+.1f}dB"
-                        f"（最终响度会略低于目标 {plan.target_lufs:.1f} LUFS）")
-                    _log(f"      ⚠ 峰值保护：增益 {delta:+.1f} → {capped:+.1f}dB", quiet)
-                    delta = capped
-                if abs(delta) >= 0.3:
-                    extra_gain = round(delta, 2)
-                    _log(f"      响度校正：{raw_m['lufs']:.1f} → 目标 {plan.target_lufs:.1f} "
-                         f"（补 {extra_gain:+.1f}dB）", quiet)
-                else:
-                    _log(f"      响度：{raw_m['lufs']:.1f} LUFS（已达目标）", quiet)
+            raw_ch = info.get("raw_channels") or diag.channels
+            pipeline.write_premaster(raw, premaster_path, raw_fs, raw_ch)
 
-            pipeline.finalize(src, raw, out_path, diag, plan,
-                              raw_sample_rate=raw_sr,
-                              audio_codec=args.audio_codec,
-                              audio_bitrate=args.audio_bitrate,
-                              extra_gain_db=extra_gain)
+            # 目标响度：master off / 存档 → 以**清理后实测**为准。
+            # 绝不能用清理前的原始响度当目标：降噪、EQ 削减、去混响、压人声都会改变能量。
+            raw_m = media.measure_raw_loudness(raw, raw_fs, raw_ch)
+            if plan.keep_source_loudness and raw_m.get("lufs") is not None:
+                plan.target_lufs = round(float(raw_m["lufs"]), 1)
+                plan.rationale.append(
+                    f"保持响度：目标改用清理后实测 {plan.target_lufs:.1f} LUFS"
+                    f"（原始素材 {diag.lufs:.1f} LUFS，清理必然改变能量）")
+                _log(f"      保持响度：目标 = 清理后实测 {plan.target_lufs:.1f} LUFS", quiet)
 
-            # 保存分轨产物（必须在这里：临时目录马上就会被清掉）
-            if args.save_stems and stems:
-                stem_root = os.path.splitext(out_path)[0] + "_stems"
-                os.makedirs(stem_root, exist_ok=True)
-                import subprocess as _sp
-                for name, p in stems.items():
-                    dst = os.path.join(stem_root, f"{name}.wav")
-                    r = _sp.run(["ffmpeg", "-v", "error", "-y", "-i", p,
-                                 "-c:a", "pcm_s24le", dst], capture_output=True, text=True)
-                    if r.returncode != 0:
-                        raise media.MediaError(f"保存分轨 {name} 失败：{r.stderr.strip()[:200]}")
-                    saved_stems[name] = dst
-                _log(f"      分轨已保存：{stem_root}/", quiet)
-            elif stems and args.keep_temp:
-                saved_stems = dict(stems)
-        finally:
-            if args.keep_temp:
-                _log(f"      临时文件保留：{tmp}", quiet)
+            master_res = None
+            if stage == "clean":
+                _log(f"      只清理（--stage clean）：定稿文件 {premaster_path}", quiet)
+                _log("      母带留到下一阶段："
+                     f"python3 scripts/audioclean.py master {premaster_path}", quiet)
             else:
+                # 视频素材最终要封装成有损 AAC：母带先留 0.5dB 余量，
+                # 否则 WAV 上达标的真峰值在最终 mp4 上会因编码过冲而超标。
+                lossy = bool(diag.info.is_video) or out_ext in (".mp3", ".m4a")
+                spec = master.MasterSpec(
+                    target_lufs=plan.target_lufs,
+                    true_peak_dbtp=plan.true_peak_limit,
+                    comp=(plan.master_comp if plan.master_enable else "off"),
+                    lossy_headroom_db=(0.5 if lossy else None))
+                master_res = pipeline.finalize(
+                    src, raw, out_path, diag, plan,
+                    raw_sample_rate=raw_sr,
+                    raw_channels=info.get("raw_channels"),
+                    expected_frames=info.get("rendered_frames"),
+                    audio_only=audio_only,
+                    audio_codec=args.audio_codec,
+                    audio_bitrate=args.audio_bitrate,
+                    spec=spec, premaster_path=premaster_path,
+                    log=(lambda m: _log("      " + m, quiet)))
+                _log(f"      母带：{master_res['lufs']:.1f} LUFS · "
+                     f"{master_res['true_peak_dbfs']:.1f} dBTP · "
+                     f"LRA {master_res.get('lra')}（目标 {plan.target_lufs:.1f} / "
+                     f"{master_res['true_peak_limit_dbtp']:.1f} dBTP）", quiet)
+                # 母带记录：视频封装（mux）时据此复测门禁
+                try:
+                    with open(os.path.splitext(out_path)[0] + ".master.json",
+                              "w", encoding="utf-8") as fh:
+                        json.dump(master_res, fh, ensure_ascii=False, indent=2)
+                except OSError as e:
+                    _log(f"      ⚠ 母带记录写入失败（不影响音频）：{e}", quiet)
+
+            # 交接单：母带阶段据此独立重跑
+            stage_info = {
+                "stage": stage,
+                "source": src,
+                "premaster": premaster_path,
+                "stems_dir": stem_dir if saved_stems else None,
+                "stems": saved_stems or None,
+                "work_dir": tmp,
+                "sample_rate": diag.sample_rate,
+                "channels": diag.channels,
+                "target_lufs": plan.target_lufs,
+                "true_peak_limit_dbtp": plan.true_peak_limit,
+                "master_comp": plan.master_comp if plan.master_enable else "off",
+                "keep_source_loudness": plan.keep_source_loudness,
+                "clean_lufs": raw_m.get("lufs"),
+                "clean_true_peak_dbfs": raw_m.get("true_peak_dbfs"),
+            }
+            try:
+                with open(_stage_sidecar(premaster_path), "w", encoding="utf-8") as fh:
+                    json.dump(stage_info, fh, ensure_ascii=False, indent=2)
+            except OSError as e:
+                _log(f"      ⚠ 交接单写入失败（不影响音频）：{e}", quiet)
+        finally:
+            # 中间文件默认保留：用户要听结果、也可能要重跑母带/换权重，
+            # 只有明确要求（--clean-temp）才清理。
+            if getattr(args, "clean_temp", False):
                 import shutil
                 shutil.rmtree(tmp, ignore_errors=True)
+                _log(f"      中间文件已清理（--clean-temp）：{tmp}", quiet)
+            else:
+                _log(f"      中间文件保留：{tmp}（{_dir_size(tmp)}）"
+                     f"；要清理用 `audioclean.py clean {tmp} --yes`", quiet)
 
-        chk = media.compare_length(src, out_path)
+        chk = media.compare_length(src, out_path, audio_only=audio_only or stage == "clean")
+        speed = media.speed_check(src, out_path)
         after = pipeline.measure_output(out_path)
         try:
             after_diag = diagnose(out_path, verbose=False)
@@ -362,7 +585,10 @@ def run_one(src: str, args, out_root: str, in_root: str, index: int, total: int)
             "after_diag": after_d,
             "final_lufs": after.get("lufs"),
             "length_check": chk,
+            "speed_check": speed,
             "stems": saved_stems,
+            "stems_dir": stem_dir if saved_stems else None,
+            "work_dir": tmp,
             "stem_profiles": {k: v.as_dict() for k, v in (profiles or {}).items()},
             "structure": {
                 "performance_start_sec": round(diag.performance_start, 2),
@@ -373,11 +599,23 @@ def run_one(src: str, args, out_root: str, in_root: str, index: int, total: int)
             "sections": sec_obj.as_dict() if sec_obj else None,
             "stem_model": args.model if use_stems else None,
             "stem_weight": args.stems_weight if use_stems else None,
+            "destination": getattr(args, "destination", None),
+            "master_requested": getattr(args, "master", "on"),
+            "stage": stage,
+            "premaster": premaster_path,
+            "master": master_res,
+            "audio_only": audio_only,
             "degraded": degraded,
             "elapsed_sec": round(time.time() - t_start, 2),
             "version": "1.1.0",
             "cli": {
                 "profile": args.profile,
+                "destination": getattr(args, "destination", None),
+                "master": getattr(args, "master", "on"),
+                "vocal_boost": getattr(args, "vocal_boost", 0.0),
+                "vocal_reverb": getattr(args, "vocal_reverb", 0.0),
+                "vocal_comp": getattr(args, "vocal_comp", "off"),
+                "audio_only": audio_only,
                 "context": getattr(args, "context", "") or "",
                 "mute_scope": args.mute_scope,
                 "stems": args.stems,
@@ -407,15 +645,39 @@ def run_one(src: str, args, out_root: str, in_root: str, index: int, total: int)
                 traceback.print_exc()
             html_path = None
 
+        # ---- 交付门禁（母带未达标 = 不得交付）----
+        # 响度偏差 > 0.6 LU 或真峰值超限，一律视为未达标：产物改名 .rejected，
+        # 定稿文件保留，用户可以用 `audioclean.py master <定稿>` 重做母带。
+        if master_res is not None and not master_res.get("ok"):
+            rejected = out_path + ".rejected"
+            try:
+                os.replace(out_path, rejected)
+            except OSError:
+                rejected = out_path
+            reasons = []
+            if not master_res.get("ok_lufs"):
+                reasons.append(f"响度 {master_res['lufs']:.1f} LUFS 距目标 "
+                               f"{master_res['target_lufs']:.1f} 超过 ±0.6 LU")
+            if not master_res.get("ok_true_peak"):
+                reasons.append(f"真峰值 {master_res['true_peak_dbfs']:.1f} dBTP 超限 "
+                               f"{master_res['true_peak_limit_dbtp']:.1f} dBTP")
+            raise media.MediaError(
+                "母带未达标，已拒绝交付：" + "；".join(reasons) +
+                f"（未达标产物：{rejected}；定稿文件保留：{premaster_path}）")
+
         ok = chk.get("ok")
         _log(f"      输出：{out_path}", quiet)
         if html_path:
             _log(f"      报告：{html_path}（可拖动调参并生成下一步提示词）", quiet)
         _log(f"      校验：{'✅ 长度一致' if ok else '❌ 长度偏差 ' + str(chk.get('delta_sec'))}"
+             f" / 速度 {'✅ 不变' if speed['ok'] else '❌ 异常'}"
              f" / 响度 {after.get('lufs', float('nan')):.1f} LUFS", quiet)
         result.update({"status": "ok" if ok else "ok-length-warn",
                        "output": out_path, "report_md": md_path,
                        "report_html": html_path,
+                       "premaster": premaster_path,
+                       "stems_dir": stem_dir if saved_stems else None,
+                       "work_dir": tmp,
                        "length_check": chk, "mode": mode})
 
     except Exception as e:
@@ -450,16 +712,192 @@ def cmd_analyze(args) -> int:
     return 0
 
 
+def run_master_only(src: str, args, out_root: str, index: int, total: int) -> dict:
+    """母带阶段：只对**已定稿**的音频做母带，不重跑清理与分轨。
+
+    输入通常是 `run --stage clean`（或 `run`）留下的 `<名>_premaster.wav`；
+    目标响度 / 真峰值 / 压缩档位优先取 CLI，其次取交接单 `<定稿>.stage.json`。
+    """
+    quiet = getattr(args, "quiet", False)
+    result = {"input": src, "status": "failed", "output": None}
+    t0 = time.time()
+    try:
+        side: dict = {}
+        side_path = _stage_sidecar(src)
+        if os.path.exists(side_path):
+            try:
+                with open(side_path, encoding="utf-8") as fh:
+                    side = json.load(fh)
+            except (OSError, ValueError):
+                side = {}
+
+        target = getattr(args, "lufs", None)
+        if target is None:
+            target = side.get("target_lufs", -14.0)
+        tp = getattr(args, "tp", None)
+        if tp is None:
+            tp = side.get("true_peak_limit_dbtp", -1.5)
+        comp = getattr(args, "comp", None) or side.get("master_comp") or "light"
+
+        video = getattr(args, "video", None)
+        base = os.path.splitext(os.path.basename(src))[0]
+        for suf in ("_premaster", "_clean"):
+            if base.endswith(suf):
+                base = base[: -len(suf)]
+                break
+        if video:
+            # 硬性流程：视频第二阶段的前提是第一阶段已产出 WAV 供用户试听确认
+            vbase = os.path.splitext(os.path.basename(video))[0]
+            candidates = [os.path.join(os.path.dirname(os.path.abspath(video)), vbase + "_clean.wav"),
+                          os.path.join(out_root, vbase + "_clean.wav")]
+            if not any(os.path.isfile(p) for p in candidates):
+                raise media.MediaError(
+                    "视频素材必须先执行 `audioclean.py run <原视频> --audio-only` "
+                    "输出 _clean.wav 供试听确认，确认后才可合成视频；"
+                    "未找到已产出的音频：" + candidates[0])
+            vext = os.path.splitext(video)[1].lower()
+            out_ext = vext if vext in (".mov", ".mkv") else ".mp4"
+            out = getattr(args, "out", None) or os.path.join(
+                out_root, vbase + "_clean" + out_ext)
+        else:
+            out = getattr(args, "out", None) or os.path.join(out_root, base + "_master.wav")
+        if os.path.isdir(out):
+            out = os.path.join(out, base + ("_clean.mp4" if video else "_master.wav"))
+
+        _log(f"[{index}/{total}] 母带：{os.path.basename(src)} → {os.path.basename(out)}", quiet)
+        spec = master.MasterSpec(target_lufs=float(target), true_peak_dbtp=float(tp),
+                                 comp=str(comp))
+        res = master.run_master(src, out, spec, video=video,
+                                log=(lambda m: _log("      " + m, quiet)))
+        try:
+            with open(os.path.splitext(out)[0] + ".master.json", "w", encoding="utf-8") as fh:
+                json.dump(res, fh, ensure_ascii=False, indent=2)
+        except OSError:
+            pass
+
+        if not res.get("ok"):
+            rejected = out + ".rejected"
+            try:
+                os.replace(out, rejected)
+            except OSError:
+                rejected = out
+            raise media.MediaError(
+                f"母带未达标，已拒绝交付：{res['lufs']:.1f} LUFS / "
+                f"{res['true_peak_dbfs']:.1f} dBTP（目标 {res['target_lufs']:.1f} / "
+                f"{res['true_peak_limit_dbtp']:.1f}）；未达标产物：{rejected}")
+
+        _log(f"      ✅ {res['lufs']:.1f} LUFS · {res['true_peak_dbfs']:.1f} dBTP · "
+             f"LRA {res.get('lra')}", quiet)
+        _log(f"      输出：{out}", quiet)
+        result.update({"status": "ok", "output": out, "master": res})
+    except Exception as e:
+        result["error"] = f"{type(e).__name__}: {e}"
+        _log(f"      ❌ 失败：{result['error']}", quiet)
+        if getattr(args, "debug", False):
+            traceback.print_exc()
+    finally:
+        result["elapsed_sec"] = round(time.time() - t0, 2)
+    return result
+
+
+def cmd_master(args) -> int:
+    """母带子命令：输入是已定稿音频，输出是交付文件（音频或封装好的视频）。"""
+    src = args.input
+    if not os.path.isfile(src):
+        print(f"母带输入必须是已定稿的音频文件：{src}")
+        return 1
+    out_root = args.out or os.path.dirname(os.path.abspath(src))
+    if args.out and not os.path.isdir(args.out):
+        os.makedirs(args.out, exist_ok=True)
+    r = run_master_only(src, args, out_root, 1, 1)
+    if args.json_summary:
+        with open(args.json_summary, "w", encoding="utf-8") as f:
+            json.dump([r], f, ensure_ascii=False, indent=2)
+    return 0 if r["status"] == "ok" else 2
+
+
+def cmd_clean(args) -> int:
+    """清理本工具产生的**中间文件**。
+
+    只认本工具自己的产物：`<名>_work/`（渲染裸流）、`.rejected`（未达标产物），
+    以及显式要求时的 `<名>_stems/`。分轨与清理定稿默认不动。
+    先列清单，必须 `--yes` 才动手，且一律走系统废纸篓（不 rm）。
+    """
+    want_stems = args.what in ("stems", "all")
+    targets: list = []
+
+    def _consider(path: str) -> None:
+        name = os.path.basename(path.rstrip(os.sep))
+        if not os.path.isdir(path):
+            return
+        if name.endswith(WORK_SUFFIX) or (want_stems and name.endswith(STEMS_SUFFIX)):
+            targets.append(path)
+
+    for p in args.paths:
+        ap = os.path.abspath(p)
+        if not os.path.exists(ap):
+            print(f"路径不存在：{p}")
+            continue
+        if os.path.isfile(ap):
+            if ap.endswith(".rejected"):
+                targets.append(ap)
+            else:
+                print(f"跳过（不是本工具的中间产物）：{p}")
+            continue
+        if os.path.basename(ap).endswith((WORK_SUFFIX, STEMS_SUFFIX)):
+            _consider(ap)
+            continue
+        # 目录：只往下一层找，不做全盘递归
+        for name in sorted(os.listdir(ap)):
+            _consider(os.path.join(ap, name))
+
+    if not targets:
+        print("没有找到可清理的中间产物（只清理 <名>_work/ 与 .rejected；"
+              "分轨与定稿需要 --what stems 才动）。")
+        return 0
+
+    print("⚠️ 此操作非常危险，可能导致不可逆的数据丢失！")
+    print(f"以下 {len(targets)} 项将被移入系统废纸篓：")
+    for t in targets:
+        size = _dir_size(t) if os.path.isdir(t) else f"{os.path.getsize(t) / 1024:.0f}KB"
+        print(f"  · {t}（{size}）")
+    if len(targets) > 10:
+        print(f"一次最多处理 10 项，本次只处理前 10 项；剩下的请再跑一次。")
+        targets = targets[:10]
+    if not args.yes:
+        print("\n这是预演，没有删任何东西。确认无误后加 --yes 重跑同一条命令。")
+        return 0
+
+    failed = []
+    for t in targets:
+        if _trash(t):
+            print(f"  ✅ 已移入废纸篓：{t}")
+        else:
+            failed.append(t)
+    if failed:
+        print("\n❌ 以下项目没能移入废纸篓（未做任何删除，请手动处理）：")
+        for t in failed:
+            print(f"  · {t}")
+        return 2
+    print("\n清理完成。分轨、清理定稿与母带成品均未改动。")
+    return 0
+
+
 def cmd_run(args) -> int:
     files = media.scan_inputs(args.input, recursive=not args.no_recursive)
     if not files:
         print("没有找到可处理的音频/视频文件。")
         return 1
-    in_root = args.input if os.path.isdir(args.input) else os.path.dirname(args.input)
-    out_root = args.out or os.path.join(in_root or ".", "cleaned")
+    in_root = args.input if os.path.isdir(args.input) else os.path.dirname(os.path.abspath(args.input))
+    # 结果默认写在**源文件所在目录**（--out 可改）；分轨与定稿同样落在这里。
+    out_root = args.out or in_root or "."
     os.makedirs(out_root, exist_ok=True)
 
+    dest = getattr(args, "destination", None) or "social"
+    master_opt = getattr(args, "master", "on")
     print(f"待处理 {len(files)} 个文件 → {out_root}")
+    print(f"发布去向：「{dest}」（social 社交媒体默认 -14 LUFS） · "
+          f"母带 Master：{'做（清理后统一响度 + 提响度）' if master_opt != 'off' else '不做（只清理、不提响度）'}")
     if args.feedback:
         print(f"听感输入：「{args.feedback}」")
     if getattr(args, "context", ""):
@@ -515,12 +953,88 @@ def cmd_guide(args) -> int:
     print("  鼓 = 底鼓麦.wav 60% + 吊镲麦.wav 40%   # 同一声部多段按比例分布")
     print("  也可以说大白话：「第一段是鼓，第二段是贝斯，第三段是主唱」")
     print("  我会先把「声部声明确认表」给你核对，你说对了再合成，原文件不动。")
+    print("\n开工前必问两件事（选 1 时）：")
+    print("  ① 要发到哪里？——社交媒体（抖音/视频号/B站/小红书/YouTube）/ 教学复盘 / 存档 / 自用")
+    print("  ② 最后要不要做母带 Master（统一响度、提响度）？——默认做；")
+    print("     只有你说「不用，只清理」才不做，也不用提响度。")
+    print("\n视频素材两条硬规则（不可跳过）：")
+    print("  ① 禁止改变播放速度：只改音色/响度，绝不变速；输出必须通过「速度 ✅ 不变」校验")
+    print("  ② 先音频、后视频：视频先只出 _clean.wav 供你试听确认（--audio-only 可省略），")
+    print("     确认后再 `audioclean.py mux <原视频> <确认的_clean.wav>` 贴回画面；纯音频无需这一步")
     print("\n常用入口：")
     print("  python3 scripts/audioclean.py feedback-help      # 怎么描述「哪里难听」")
     print("  python3 scripts/audioclean.py context-help       # 怎么描述「怎么录的」")
     print("  python3 scripts/stem_assign.py guide             # 指定声部合成的完整引导")
     print("  python3 scripts/stem_assign.py template <文件...> # 生成填空声明表")
     print("\n完整的小白交互话术见 references/onboarding.md")
+    return 0
+
+
+def cmd_mux(args) -> int:
+    """两阶段流程第二步：把用户已确认的 WAV 原样贴回原视频，画面 copy，绝不重算 DSP。"""
+    src, wav = args.video, args.audio
+    vi = media.probe(src)
+    ai = media.probe(wav)
+    if not vi.is_video:
+        raise media.MediaError(f"第一个参数必须是原视频：{src}")
+    if ai.is_video:
+        raise media.MediaError(f"第二个参数必须是已确认的音频 WAV：{wav}")
+    chk_in = media.speed_check(src, wav)
+    if not chk_in["ok"]:
+        raise media.MediaError(
+            f"确认音频与原视频时间轴不一致（包络相关 {chk_in['corr']}），拒绝回封")
+
+    out_dir = args.out or os.path.dirname(os.path.abspath(src))
+    os.makedirs(out_dir, exist_ok=True)
+    ext = os.path.splitext(src)[1].lower()
+    out_ext = ext if ext in (".mov", ".mkv") else (
+        ".mp4" if ext in (".mp4", ".m4v", ".avi", ".webm", ".ts") else ext)
+    out_path = os.path.join(out_dir, f"{os.path.splitext(os.path.basename(src))[0]}_clean{out_ext}")
+    cmd = ["ffmpeg", "-v", "error", "-y", "-nostdin", "-i", src, "-i", wav,
+           "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy",
+           "-c:a", args.audio_codec, "-b:a", args.audio_bitrate,
+           "-ar", str(vi.sample_rate), "-ac", str(vi.channels),
+           "-af", "apad", "-shortest", "-movflags", "+faststart", out_path]
+    p = subprocess.run(cmd, capture_output=True, text=True)
+    if p.returncode != 0:
+        raise media.MediaError(f"视频回封失败：{p.stderr.strip()[:400]}")
+    chk = media.compare_length(src, out_path)
+    sp = media.speed_check(src, out_path)
+    if not sp["ok"]:
+        os.remove(out_path)
+        raise media.MediaError(
+            f"回封后播放速度校验失败（包络相关 {sp['corr']}），已删除异常成品")
+    after = pipeline.measure_output(out_path)
+
+    # ---- 封装后复测门禁 ----
+    # 有损编码会带来峰值过冲，母带指标必须在**最终交付文件**上复核。
+    mj = os.path.splitext(wav)[0] + ".master.json"
+    if os.path.exists(mj):
+        try:
+            with open(mj, encoding="utf-8") as fh:
+                mres = json.load(fh)
+        except (OSError, ValueError):
+            mres = {}
+        target = mres.get("target_lufs")
+        limit = mres.get("true_peak_limit_dbtp")
+        lufs = after.get("lufs")
+        tp = after.get("true_peak_dbfs")
+        bad = []
+        if target is not None and lufs is not None and abs(float(target) - float(lufs)) > 0.6:
+            bad.append(f"响度 {lufs:.1f} LUFS 距目标 {float(target):.1f} 超过 ±0.6 LU")
+        if limit is not None and tp is not None and float(tp) > float(limit) + 0.15:
+            bad.append(f"真峰值 {tp:.1f} dBTP 超限 {float(limit):.1f} dBTP")
+        if bad:
+            os.remove(out_path)
+            raise media.MediaError(
+                "封装后复测未达标，已删除成品：" + "；".join(bad) +
+                f"。改用母带直接落在最终视频上："
+                f"python3 scripts/audioclean.py master {wav} --video {src}"
+                f" --lufs {target} --tp {limit}")
+
+    print(f"输出：{out_path}")
+    print(f"校验：{'✅ 长度一致' if chk['ok'] else '❌ 长度偏差 ' + str(chk['delta_sec'])}"
+          f" / 速度 ✅ 不变 / 响度 {after.get('lufs', float('nan')):.1f} LUFS")
     return 0
 
 
@@ -565,7 +1079,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     r = sub.add_parser("run", help="执行清理并输出")
     r.add_argument("input", help="音频/视频文件或目录")
-    r.add_argument("--out", help="输出目录（默认 <输入目录>/cleaned）")
+    r.add_argument("--out", help="输出目录（默认源文件所在目录）")
     r.add_argument("--profile", default="band-live-video", choices=list(PROFILES),
                    help="场景预设")
     r.add_argument("--feedback", help="用户听感原话，如「太闷，鼓听不清，前面有人说话」")
@@ -588,10 +1102,22 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--expander", default="auto", choices=["auto", "off", "on"],
                    help="下扩展器（收紧尾音/压低底噪串音）：auto 按实测底噪/动态范围判断 / "
                         "off 关闭 / on 强制启用")
-    r.add_argument("--master", default="auto",
+    r.add_argument("--master", default="on",
                    choices=["auto", "off", "on", "medium"],
-                   help="母带（最后的 glue 混响 + 立体声宽度 + 响度提升）：auto 默认轻量 glue / "
-                        "off 关闭（不加混响/宽度）/ on 轻量 glue / medium 中等空间感")
+                   help="母带处理（母线压缩 + 统一响度 + 真峰值限幅，落在交付文件上）："
+                        "on 默认做 / off 只清理、不提响度 / medium 更强的混音空间与压缩；"
+                        "auto 等同 on")
+    r.add_argument("--master-comp", default=None,
+                   choices=["off", "light", "medium"],
+                   help="母带母线压缩档位（默认随 --master：light / medium）")
+    r.add_argument("--stage", default="all", choices=["all", "clean"],
+                   help="处理阶段：all 清理+母带一次做完（默认）/ "
+                        "clean 只做清理与重混，输出 <名>_premaster.wav 定稿文件，"
+                        "母带改用 `audioclean.py master <定稿>` 独立重跑")
+    r.add_argument("--destination", default=None,
+                   choices=["social", "teaching", "archive", "personal"],
+                   help="发布去向（开工前必问）：social 社交媒体（默认 -14 LUFS + Master）/ "
+                        "teaching 教学复盘（-16）/ archive 存档（保持原响度）/ personal 自用")
     r.add_argument("--mute-scope", default="pre-roll",
                    choices=["pre-roll", "head-tail", "none"],
                    help="头尾说话声的处理范围：pre-roll=仅开头（默认）/ "
@@ -601,19 +1127,40 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--stems", default="auto", choices=["auto", "force", "off"],
                    help="分轨策略：auto 自动判断 / force 强制 / off 关闭")
     r.add_argument("--model", default=pipeline.DEMUCS_MODEL,
-                   help="分轨模型：htdemucs_6s(默认) / htdemucs / htdemucs_ft / mdx_extra")
+                   help="分轨模型：bs_6stem_fixed(BS-RoFormer，默认，精度更高) / bs_6stem(旧版) / "
+                        "htdemucs_6s / htdemucs / htdemucs_ft / mdx_extra")
     r.add_argument("--two-stems", help="仅分两轨，如 vocals（用于只想去人声/只留伴奏）")
     r.add_argument("--extract", help="额外关注的声部，逗号分隔，如 guitar,piano")
     r.add_argument("--stems-weight", type=float, default=0.85,
                    help="分轨层权重 0-1（余下留给原始混合作保底，防分轨幻觉）")
     r.add_argument("--device", default="auto", help="demucs 设备：auto/cpu/mps/cuda")
     r.add_argument("--save-stems", action="store_true",
-                   help="把分轨 wav 保存到 <输出名>_stems/ 供单独使用")
+                   help="（已默认开启，保留兼容）分轨始终保存到 <结果根>/<源名>_stems/")
+    r.add_argument("--stems-dir",
+                   help="分轨产物根目录（默认跟着结果走：--out 指定则在其下，否则源文件所在目录）")
+    r.add_argument("--re-separate", action="store_true",
+                   help="忽略已落盘的分轨，强制重新分轨（默认校验通过就复用）")
     r.add_argument("--audio-codec", default="aac", help="视频音频编码（aac/libopus/mp3）")
     r.add_argument("--audio-bitrate", default="256k", help="视频音频码率")
+    r.add_argument("--vocal-boost", type=float, default=0.0,
+                   help="人声轨额外提升 dB（如 2.5，只动 vocals 轨，乐器不动）")
+    r.add_argument("--vocal-comp", default="off", choices=["off", "light", "medium", "strong"],
+                   help="人声轨单独动态压缩档位（只动 vocals 轨，乐器动态不动）："
+                        "off 不做 / light 2:1 / medium 3:1 / strong 4:1；带 makeup 抬响度")
+    r.add_argument("--vocal-reverb", type=float, default=0.0,
+                   help="人声轨单独混响湿声 dB（如 -14，0 表示不加；只作用于 vocals 轨）")
+    r.add_argument("--audio-only", action="store_true",
+                   help="只输出清理后的 WAV 音频（视频素材默认已开启，可省略；纯音频无此步骤）")
+    r.add_argument("--mux-video", action="store_true",
+                   help="（已停用，保留兼容）视频默认先出 WAV 供试听，"
+                        "确认后改用 `mux` 子命令贴回画面")
+    r.add_argument("--work", help="中间文件根目录（默认源文件所在目录下的 <源名>_work/）")
     r.add_argument("--dry-run", action="store_true", help="只出方案，不处理")
     r.add_argument("--force", action="store_true", help="覆盖已存在的输出")
-    r.add_argument("--keep-temp", action="store_true", help="保留下载/中间文件")
+    r.add_argument("--keep-temp", action="store_true",
+                   help="（已默认保留，保留兼容）中间文件默认不删")
+    r.add_argument("--clean-temp", action="store_true",
+                   help="跑完就删掉 <源名>_work/ 中间文件（默认保留；事后也可用 clean 子命令）")
     r.add_argument("--json-summary", help="把批处理结果写入 JSON")
     r.add_argument("--no-recursive", action="store_true", help="目录不递归")
     r.add_argument("--quiet", action="store_true", help="精简输出")
@@ -624,8 +1171,39 @@ def build_parser() -> argparse.ArgumentParser:
     b.add_argument("--extra", action="store_true", help="额外安装 audio-separator（UVR 模型）")
     b.set_defaults(func=cmd_bootstrap)
 
+    m = sub.add_parser("mux", help="两阶段第二步：把用户确认过的 WAV 原样贴回原视频（画面 copy）")
+    m.add_argument("video", help="原视频文件")
+    m.add_argument("audio", help="已试听确认的 _clean.wav")
+    m.add_argument("--out", help="输出目录（默认与原视频同目录）")
+    m.add_argument("--audio-codec", default="aac", help="视频音频编码（aac/libopus/mp3）")
+    m.add_argument("--audio-bitrate", default="256k", help="视频音频码率")
+    m.set_defaults(func=cmd_mux)
+
+    ms = sub.add_parser("master",
+                        help="母带阶段：对已定稿音频做母带（不重跑清理与分轨）")
+    ms.add_argument("input", help="已定稿的音频（通常是 <名>_premaster.wav）")
+    ms.add_argument("--out", help="输出文件或目录（默认与输入同目录，<名>_master.wav）")
+    ms.add_argument("--lufs", type=float, help="目标响度（默认取交接单，其次 -14）")
+    ms.add_argument("--tp", type=float, help="真峰值上限 dBTP（默认取交接单，其次 -1.5）")
+    ms.add_argument("--comp", default=None, choices=["off", "light", "medium"],
+                    help="母线压缩档位（默认取交接单，其次 light）")
+    ms.add_argument("--video", help="原视频：用户已试听确认 --audio-only 输出的 WAV 后，母带直接落在最终封装文件上")
+    ms.add_argument("--audio-codec", default="aac", help="视频音频编码（aac/libopus/mp3）")
+    ms.add_argument("--audio-bitrate", default="256k", help="视频音频码率")
+    ms.add_argument("--json-summary", help="把结果写入 JSON")
+    ms.add_argument("--quiet", action="store_true", help="精简输出")
+    ms.add_argument("--debug", action="store_true", help="出错时打印堆栈")
+    ms.set_defaults(func=cmd_master)
+
     g = sub.add_parser("guide", help="小白入口：选择题定位主线，含声部声明示例")
     g.set_defaults(func=cmd_guide)
+
+    cl = sub.add_parser("clean", help="清理本工具产生的中间文件（先列清单，--yes 才动手，走废纸篓）")
+    cl.add_argument("paths", nargs="+", help="要清理的目录或文件（只认 <名>_work/ 与 .rejected）")
+    cl.add_argument("--what", default="work", choices=["work", "stems", "all"],
+                    help="work 只清中间文件（默认）/ stems 连分轨一起清 / all 两者都清")
+    cl.add_argument("--yes", action="store_true", help="确认执行（不加就是预演，只列清单）")
+    cl.set_defaults(func=cmd_clean)
 
     fh = sub.add_parser("feedback-help", help="打印听感访谈话术与可用说法")
     fh.set_defaults(func=cmd_feedback_help)

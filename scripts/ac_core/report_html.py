@@ -272,13 +272,21 @@ def _actions(diag, plan) -> List[dict]:
             "只削瞬态之后的反射尾巴，300Hz 以下保留直达声与贝斯基频；"
             "强度按「稍减」档，不追求把房间抹干")
 
-    if getattr(plan, "master_enable", False):
-        wet = getattr(plan, "master_glue_wet_db", -24.0)
-        width = getattr(plan, "master_width", 0.12)
-        add("母带", "glue 混响 + 立体声宽度",
+    if getattr(plan, "mix_space_enable", False):
+        wet = getattr(plan, "mix_reverb_wet_db", -24.0)
+        width = getattr(plan, "mix_width", 0.12)
+        add("混音空间", "混响 + 立体声宽度",
             f"湿声 {wet:.0f}dB · 宽度 +{width:.2f}",
-            "最后的收尾关：极轻的母线混响让整首歌「黏」在一起，"
-            "轻度加宽让单声道现场录音有点立体感；量小到关掉才能听出差别")
+            "属于**混音**阶段（不是母带）：极轻的混响让分轨重混后「各轨各说各话」的听感"
+            "重新拢成一首，轻度加宽让单声道现场录音有点立体感；它排在静音之后，"
+            "量小到关掉才能听出差别")
+    if getattr(plan, "master_enable", False):
+        add("母带", "母线压缩 + 响度 + 真峰值",
+            f"压缩 {getattr(plan, 'master_comp', 'light')} · 目标 {plan.target_lufs:.1f} LUFS · "
+            f"{plan.true_peak_limit:.1f} dBTP",
+            "母带只动整体：压缩把最响的段落收一点、线性增益把响度定到目标、"
+            "过采样限幅守住真峰值；三者都落在**最终交付文件**上，"
+            "母带可基于定稿文件独立重跑（换目标不必重跑分轨与清理）")
 
     if plan.voice_regions:
         seg = "、".join(f"{a:.2f}–{b:.2f}s" for a, b in plan.voice_regions)
@@ -372,15 +380,25 @@ def _dims(diag, plan, ctx) -> List[dict]:
          if _exp_on else
          "尾音/串音不突出，未启用下扩展器（避免连自然衰减一起压低）"))
 
+    _mix_on = getattr(plan, "mix_space_enable", False)
+    dim("mix_space", "混音空间（混响/宽度）",
+        "done" if _mix_on else "skip",
+        [("湿声", f"{getattr(plan, 'mix_reverb_wet_db', -24):.0f}dB" if _mix_on else "—"),
+         ("宽度", f"+{getattr(plan, 'mix_width', 0.12):.2f}" if _mix_on else "—")],
+        (f"混音阶段：{getattr(plan, 'mix_reverb_wet_db', -24):.0f}dB 湿声混响 + "
+         f"+{getattr(plan, 'mix_width', 0.12):.2f} 立体声宽度，把整首歌拢成一体"
+         "（排在静音之后，不属于母带）"
+         if _mix_on else
+         "未启用混音空间（保守，避免现场录音变糊；或用户关闭）"))
+
     _mas_on = getattr(plan, "master_enable", False)
-    dim("master", "母带（glue）",
+    dim("master", "母带（压缩/响度/真峰值）",
         "done" if _mas_on else "skip",
-        [("湿声", f"{getattr(plan, 'master_glue_wet_db', -24):.0f}dB" if _mas_on else "—"),
-         ("宽度", f"+{getattr(plan, 'master_width', 0.12):.2f}" if _mas_on else "—")],
-        (f"母带 glue：{getattr(plan, 'master_glue_wet_db', -24):.0f}dB 湿声混响 + "
-         f"+{getattr(plan, 'master_width', 0.12):.2f} 立体声宽度，把整首歌拢成一体"
+        [("压缩", getattr(plan, "master_comp", "light") if _mas_on else "—"),
+         ("目标", f"{plan.target_lufs:.1f} LUFS" if _mas_on else "保持清理后响度")],
+        ("母带只动整体，且落在最终交付文件上；可基于定稿文件独立重跑"
          if _mas_on else
-         "未启用母带 glue（保守，避免现场录音变糊；或用户关闭）"))
+         "未做母带：不提响度，目标以清理后实测为准"))
 
     dim("space", "空间与低频指向",
         "done" if (plan.mono_bass_below > 0 or plan.dereverb) else "skip",
@@ -619,6 +637,8 @@ def _payload(ctx: dict, html_path: str) -> dict:
     curve_cache = _bus_curve(plan, diag.sample_rate)
     skill_root = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
     stem_list = [n for n in (stems or {}).get("rows", []) if n["name"] != "other"]
+    out_kind = ("video" if os.path.splitext(out_path)[1].lower()
+                in (".mp4", ".mov", ".m4v", ".mkv", ".avi", ".webm", ".ts") else "audio")
     return {
         "meta": {
             "input": ctx["input"],
@@ -627,6 +647,7 @@ def _payload(ctx: dict, html_path: str) -> dict:
             "output_name": os.path.basename(out_path),
             "play": play,
             "kind": "video" if diag.info.is_video else "audio",
+            "out_kind": out_kind,
             "duration": round(diag.duration, 3),
             "sample_rate": diag.sample_rate,
             "channels": diag.channels,
@@ -692,7 +713,7 @@ def _pills(p: dict) -> str:
         f'<span class="pill">时长 <b>{m["duration"]:.3f}s</b></span>',
         f'<span class="pill">长度 <b>{"✅ 一致" if r["length_ok"] else "❌ 偏差"}</b></span>',
         f'<span class="pill">{m["sample_rate"]}Hz / {m["channels"]}ch / '
-        f'{"视频" if m["kind"] == "video" else "音频"}</span>',
+        f'{"视频" if m["out_kind"] == "video" else "音频"}</span>',
     ]
     return "".join(out)
 
@@ -710,8 +731,12 @@ def _verdict(p: dict) -> str:
          f'限幅 {_fmt(r["peak_limit"], 1)}', ""),
     ]
     if m["kind"] == "video":
-        items.append(("画面", "原样保留（copy）" if r["video_ok"] else "已变化",
-                      r["video_text"] or "", "ok" if r["video_ok"] else "bad"))
+        if m["out_kind"] == "video":
+            items.append(("画面", "原样保留（copy）" if r["video_ok"] else "已变化",
+                          r["video_text"] or "", "ok" if r["video_ok"] else "bad"))
+        else:
+            items.append(("画面", "尚未合成（先试听音频）",
+                          "试听确认后再用 mux 贴回画面", ""))
     items.append(("处理方式", m["mode"], f'{m["elapsed"]}s', ""))
     out = []
     for label, val, sub, cls in items:
@@ -810,7 +835,7 @@ def load_template() -> str:
 def render_html(ctx: dict, html_path: str) -> str:
     p = _payload(ctx, html_path)
     m = p["meta"]
-    if m["kind"] == "video":
+    if m["out_kind"] == "video":
         player = (f'<div class="player"><video src="./{m["play"]}" controls '
                   f'preload="metadata"></video></div>')
     else:

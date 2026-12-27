@@ -129,13 +129,24 @@ def eq_response_db(nodes: Sequence[EQNode], fs: float, freqs: np.ndarray) -> np.
 # STFT / 谱门限降噪
 # --------------------------------------------------------------------------
 
+def _stft_params(n: int, nperseg: int, hop: int) -> tuple:
+    """短块时同步收敛 nperseg/hop，避免 noverlap >= nperseg 报错。"""
+    if n < 8:
+        return max(n, 2), 1
+    nperseg = min(int(nperseg), n)
+    hop = min(int(hop), max(1, nperseg // 2))
+    return nperseg, hop
+
+
 def _stft(x: np.ndarray, nperseg: int = 2048, hop: int = 512):
+    nperseg, hop = _stft_params(len(x), nperseg, hop)
     f, t, Z = ss.stft(x, nperseg=nperseg, noverlap=nperseg - hop,
                       window="hann", padded=True, boundary="zeros")
     return f, t, Z
 
 
 def _istft(Z: np.ndarray, nperseg: int, hop: int, length: int) -> np.ndarray:
+    nperseg, hop = _stft_params(length, nperseg, hop)
     _, y = ss.istft(Z, nperseg=nperseg, noverlap=nperseg - hop,
                     window="hann", input_onesided=True, boundary=True)
     if y.shape[0] < length:
@@ -334,6 +345,68 @@ def expander(x: np.ndarray, fs: float, state: ExpanderState | None = None,
     state.env_att = env_att
     state.env_rel = env_rel
     return out
+
+
+class VocalCompState:
+    """人声压缩器跨块延续的电平包络状态（dB，标量，L/R 共用不破坏声像）。"""
+
+    def __init__(self):
+        self.env_db = -60.0
+
+    def reset(self) -> None:
+        self.env_db = -60.0
+
+
+def vocal_compressor(x: np.ndarray, fs: float, state: VocalCompState | None = None,
+                     threshold_db: float = -22.0, ratio: float = 3.0,
+                     attack_ms: float = 10.0, release_ms: float = 120.0,
+                     knee_db: float = 6.0, makeup_db: float = 0.0,
+                     hop_ms: float = 1.0) -> np.ndarray:
+    """人声轨专用压缩器：压住忽大忽小的唱声，再用 makeup 把整体响度顶起来。
+
+    与 expander 相反，它压的是**阈值以上**的响亮部分（ratio:1），
+    因此能把人声 LRA 收紧、让轻声句和强声句都听得清；只作用于 vocals 轨，
+    鼓/贝斯/吉他的动态完全不动。
+
+    实现：每 1ms 用 RMS 估电平 → attack/release 平滑包络（跨块延续）→
+    软膝压缩曲线 → 线性插值回样本，保证块间连续、等长、无阶梯咔哒。
+    """
+    if ratio <= 1.0 or x.shape[0] == 0:
+        return x
+    if state is None:
+        state = VocalCompState()
+
+    n = x.shape[0]
+    hop = max(1, int(round(fs * hop_ms / 1000.0)))
+    n_cells = (n + hop - 1) // hop
+    mono = x.mean(axis=1)
+    att_a, rel_a = _attack_release_coeffs(fs, attack_ms, release_ms)
+    att_h, rel_h = att_a ** hop, rel_a ** hop
+
+    env = float(state.env_db)
+    half = max(knee_db * 0.5, 0.5)
+    slope = 1.0 - 1.0 / ratio
+    gains = np.empty(n_cells, dtype=np.float32)
+    for c in range(n_cells):
+        seg = mono[c * hop: min((c + 1) * hop, n)]
+        rms = float(np.sqrt(np.mean(seg * seg) + 1e-12))
+        lv = 20.0 * np.log10(rms + 1e-12)
+        a = att_h if lv > env else rel_h
+        env = a * env + (1.0 - a) * lv
+        over = env - threshold_db
+        if over >= half:
+            red = over * slope
+        elif over <= -half:
+            red = 0.0
+        else:
+            t = (over + half) / (2.0 * half)
+            red = (half * slope) * (t * t * (3.0 - 2.0 * t))  # smoothstep 软膝
+        gains[c] = 10 ** ((makeup_db - red) / 20.0)
+
+    state.env_db = env
+    positions = (np.arange(n, dtype=np.float32) + 0.5) / hop - 0.5
+    g = np.interp(positions, np.arange(n_cells, dtype=np.float32), gains).astype(np.float32)
+    return (x * g[:, None]).astype(np.float32)
 
 
 # --------------------------------------------------------------------------

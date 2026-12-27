@@ -1,0 +1,352 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>band-live-audio-cleaner · 一页看懂流程与功能</title>
+<style>
+:root{
+  --bg:#f7f8fb; --card:#fff; --ink:#1c2330; --ink2:#536072; --ink3:#8692a3;
+  --line:#e3e8f0; --soft:#f1f4f9;
+  --a:#2563eb; --b:#0e9f76; --c:#8b5cf6; --e:#ea580c; --d:#db2777;
+  --warn:#b45309; --warn-bg:#fff7ed; --ok:#0f766e; --ok-bg:#effbf7;
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);
+  font:15px/1.65 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",system-ui,sans-serif}
+.wrap{max-width:1080px;margin:0 auto;padding:0 22px 64px}
+
+header{background:var(--card);border-bottom:1px solid var(--line);padding:26px 0 24px}
+header .wrap{padding-bottom:0}
+h1{font-size:26px;margin:0 0 6px;letter-spacing:-.3px}
+.sub{color:var(--ink2);margin:0;font-size:14.5px}
+.badge{display:inline-block;font-size:12px;padding:2px 9px;border-radius:99px;
+  background:var(--soft);color:var(--ink2);margin-left:8px;vertical-align:middle}
+
+h2{font-size:19px;margin:34px 0 4px;display:flex;align-items:center;gap:9px}
+h2 .n{width:24px;height:24px;border-radius:7px;background:var(--ink);color:#fff;
+  font-size:12px;display:inline-flex;align-items:center;justify-content:center;flex:none}
+.lead{color:var(--ink2);font-size:13.5px;margin:0 0 14px}
+
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:18px 20px}
+.card + .card{margin-top:12px}
+
+/* 总流程 */
+.entry{text-align:center;font-weight:650;font-size:15px;background:var(--soft);
+  border:1px solid var(--line);border-radius:10px;padding:9px 16px;display:inline-block}
+.down{text-align:center;color:var(--ink3);font-size:18px;line-height:1.5}
+.branches{display:grid;grid-template-columns:repeat(5,1fr);gap:10px}
+.br{border:1px solid var(--line);border-top:4px solid var(--c);border-radius:10px;
+  background:var(--card);padding:12px 10px;text-align:center}
+.br[data-l=A]{border-top-color:var(--a)} .br[data-l=B]{border-top-color:var(--b)}
+.br[data-l=C]{border-top-color:var(--c)} .br[data-l=E]{border-top-color:var(--e)}
+.br[data-l=D]{border-top-color:var(--d)}
+.br strong{display:block;font-size:15px}
+.br small{display:block;color:var(--ink2);font-size:12px;margin-top:3px}
+.br .flag{display:inline-block;margin-top:8px;font-size:11.5px;padding:2px 8px;
+  border-radius:99px;background:var(--soft);color:var(--ink2)}
+.bottom-note{text-align:center;color:var(--ink3);font-size:12.5px;margin-top:12px}
+
+/* 主线区块 */
+.ml{border-left:4px solid var(--c)}
+.ml[data-l=A]{border-left-color:var(--a)} .ml[data-l=B]{border-left-color:var(--b)}
+.ml[data-l=C]{border-left-color:var(--c)} .ml[data-l=E]{border-left-color:var(--e)}
+.ml[data-l=D]{border-left-color:var(--d)}
+.ml-head{display:flex;align-items:baseline;gap:10px;flex-wrap:wrap;margin-bottom:4px}
+.ml-head h3{font-size:17px;margin:0}
+.ml-head .tag{font-size:12px;font-weight:650;color:#fff;background:var(--ink2);
+  padding:1px 8px;border-radius:6px}
+.ml[data-l=A] .tag{background:var(--a)} .ml[data-l=B] .tag{background:var(--b)}
+.ml[data-l=C] .tag{background:var(--c)} .ml[data-l=E] .tag{background:var(--e)}
+.ml[data-l=D] .tag{background:var(--d)}
+.ml-head .meta{font-size:12.5px;color:var(--ink3)}
+.ml-desc{margin:0 0 12px;color:var(--ink2);font-size:13.5px}
+
+/* 流程条 */
+.flow{display:flex;align-items:stretch;gap:6px;flex-wrap:wrap;margin:0 0 12px}
+.node{flex:1 1 130px;min-width:120px;background:var(--soft);border:1px solid var(--line);
+  border-radius:9px;padding:8px 10px;font-size:13px}
+.node b{display:block;font-size:12px;color:var(--ink3);font-weight:600;margin-bottom:2px}
+.arr{align-self:center;color:var(--ink3);font-size:16px;flex:0 0 auto}
+
+/* 分支小条 */
+.subs{border-top:1px dashed var(--line);padding-top:10px;display:grid;
+  grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:7px 16px}
+.sub{font-size:13px;color:var(--ink2)}
+.sub b{color:var(--ink)}
+.warn{background:var(--warn-bg);color:var(--warn);border-radius:8px;padding:7px 11px;
+  font-size:13px;margin-top:10px}
+.ok{background:var(--ok-bg);color:var(--ok);border-radius:8px;padding:7px 11px;
+  font-size:13px;margin-top:10px}
+
+/* 功能清单 */
+.grid2{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:12px}
+.fcard{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:15px 18px}
+.fcard h3{font-size:15px;margin:0 0 8px;padding-bottom:7px;border-bottom:1px solid var(--line)}
+.fcard ul{margin:0;padding-left:18px;font-size:13.5px;color:var(--ink2)}
+.fcard li{margin-bottom:5px}
+.fcard li b{color:var(--ink)}
+
+/* 表格 */
+table{width:100%;border-collapse:collapse;background:var(--card);font-size:13.5px;
+  border:1px solid var(--line);border-radius:12px;overflow:hidden}
+th,td{padding:9px 12px;text-align:left;border-bottom:1px solid var(--line);vertical-align:top}
+th{background:var(--soft);font-size:12.5px;color:var(--ink2);white-space:nowrap}
+tr:last-child td{border-bottom:none}
+td:first-child{white-space:nowrap;font-weight:650}
+code{font:12.5px ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+  background:var(--soft);padding:1px 5px;border-radius:5px;color:var(--ink)}
+
+/* 底线 */
+.rules{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:10px}
+.rule{background:var(--card);border:1px solid var(--line);border-left:3px solid var(--warn);
+  border-radius:10px;padding:10px 13px;font-size:13.5px;color:var(--ink2)}
+.rule b{display:block;color:var(--ink);margin-bottom:2px}
+
+footer{margin-top:38px;color:var(--ink3);font-size:12.5px;border-top:1px solid var(--line);padding-top:14px}
+@media(max-width:740px){.branches{grid-template-columns:repeat(2,1fr)}h1{font-size:22px}}
+</style>
+</head>
+<body>
+
+<header>
+<div class="wrap">
+  <h1>band-live-audio-cleaner <span class="badge">一页看懂</span></h1>
+  <p class="sub">乐队现场录音/录像的整理、清理与成品制作。先分清要做的那件事，再按对应主线走；<b>一轮只走一条主线</b>。</p>
+</div>
+</header>
+
+<div class="wrap">
+
+<h2><span class="n">1</span>总流程：先选主线</h2>
+<p class="lead">拿不准时用选择题定位：<code>python3 scripts/audioclean.py guide</code>（回一个数字即可，不用懂术语）。</p>
+<div class="card">
+  <div class="entry">用户提出需求 · 开工前说清「做什么 / 产出什么 / 动哪些文件」</div>
+  <div class="down">↓</div>
+  <div class="branches">
+    <div class="br" data-l="A"><strong>A 修声音</strong><small>音频清理</small><span class="flag">改声音</span></div>
+    <div class="br" data-l="B"><strong>B 理素材</strong><small>多素材整理</small><span class="flag">不改声音</span></div>
+    <div class="br" data-l="C"><strong>C 拼成品</strong><small>多源择优合成</small><span class="flag">改声音</span></div>
+    <div class="br" data-l="E"><strong>E 指定声部</strong><small>声明式合成</small><span class="flag">改声音</span></div>
+    <div class="br" data-l="D"><strong>D 配歌词</strong><small>视频歌词生成</small><span class="flag">只出字幕</span></div>
+  </div>
+  <div class="down">↓</div>
+  <div class="bottom-note">常见组合顺序：<b>B 整理分组 → C 或 E 做成品音频 → D 配歌词</b>（分轮次进行）</div>
+</div>
+
+<h2><span class="n">2</span>五条主线流程</h2>
+<p class="lead">每条主线从左到右按箭头执行，下方列出关键分支。</p>
+
+<!-- A -->
+<div class="card ml" data-l="A">
+  <div class="ml-head"><span class="tag">主线 A</span><h3>音频清理（主体）</h3>
+    <span class="meta">一条素材声音不好听 · 输出与原素材严格等长</span></div>
+  <p class="ml-desc">核心顺序：先拆开（分轨）→ 逐轨测量 → 逐轨修复 → 重混 → 母带。</p>
+  <div class="flow">
+    <div class="node"><b>① 问清楚</b>用途 / Master / 听感 / 录制背景</div><span class="arr">→</span>
+    <div class="node"><b>② 体检</b>analyze 不改文件</div><span class="arr">→</span>
+    <div class="node"><b>③ 预演</b>dry-run 看方案</div><span class="arr">→</span>
+    <div class="node"><b>④ 处理</b>run（自动判分轨）</div><span class="arr">→</span>
+    <div class="node"><b>⑤ 验收</b>校验 + HTML 报告</div><span class="arr">→</span>
+    <div class="node"><b>⑥ 迭代</b>报告面板生成 --tune</div>
+  </div>
+  <div class="subs">
+    <div class="sub"><b>视频素材：</b>先 <code>--audio-only</code> 出 WAV 试听确认 → 再 <code>mux</code> 原样贴回画面（不可跳过）。</div>
+    <div class="sub"><b>是否分轨：</b><code>--stems auto</code> 自动判断；<code>force</code> 强制 6 分轨；<code>off</code> 只处理总线。</div>
+    <div class="sub"><b>是否 Master：</b>默认开（社交媒体 -14 LUFS）；<code>--master off</code> 只清理不提响度。</div>
+    <div class="sub"><b>两阶段：</b><code>run --stage clean</code> 出定稿 → <code>master &lt;定稿&gt;</code> 单独改母带，不必重跑清理。</div>
+    <div class="sub"><b>母带门禁：</b>响度偏差 &gt; 0.6 LU 或真峰值超限 → 改名 <code>.rejected</code> 拒绝交付。</div>
+    <div class="sub"><b>降级：</b>Tier 2 额外模型 → Tier 1 六分轨 → Tier 0 基础处理；失败自动回退并如实说明。</div>
+  </div>
+  <div class="warn"><b>处理链顺序固定不可颠倒：</b>降噪 → 去混响 → 下扩展器 → 高通/工频/共振/平衡 EQ → 动态 EQ → 段落时变 EQ → 低频单声道化 → 静音 →（混音空间：极轻混响+宽度）→（母带：压缩+响度+真峰值限幅）</div>
+</div>
+
+<!-- B -->
+<div class="card ml" data-l="B">
+  <div class="ml-head"><span class="tag">主线 B</span><h3>多素材整理（剪辑素材整理）</h3>
+    <span class="meta">多个机位 + 多条录音 · 只按时间码截取，绝不改声音</span></div>
+  <div class="flow">
+    <div class="node"><b>① 自检</b>self-test</div><span class="arr">→</span>
+    <div class="node"><b>② 对齐</b>align 波峰对齐</div><span class="arr">→</span>
+    <div class="node"><b>③ 分段</b>segments 找歌曲边界</div><span class="arr">→</span>
+    <div class="node"><b>④ 核对</b>分段表给用户看/可手改</div><span class="arr">→</span>
+    <div class="node"><b>⑤ 预览</b>cut 不带 --run</div><span class="arr">→</span>
+    <div class="node"><b>⑥ 执行</b>cut --auto-roles --run</div>
+  </div>
+  <div class="subs">
+    <div class="sub"><b>对齐：</b>只信音频波峰，识别 AB Roll / 重复机位 / 独立录音；未解决数必须为 0。</div>
+    <div class="sub"><b>机位分组：</b><code>--auto-roles</code> 按画面相似度自动分机位；缺某机位就照实输出，不强凑。</div>
+    <div class="sub"><b>输出：</b>按歌分组的素材目录 + <code>00_整理清单.md</code>，统一命名，可直接对轨剪辑。</div>
+  </div>
+  <div class="warn"><b>硬边界：</b>禁止分轨、禁止降噪/EQ/响度处理、不生成任何音频成品；原素材只读，临时目录与输出建在原素材所在盘。</div>
+</div>
+
+<!-- C -->
+<div class="card ml" data-l="C">
+  <div class="ml-head"><span class="tag">主线 C</span><h3>多源择优合成 + Master</h3>
+    <span class="meta">同一首歌、时间已对齐的多份素材 · 挑最好的合出一条成品</span></div>
+  <div class="flow">
+    <div class="node"><b>① 自检</b>self-test</div><span class="arr">→</span>
+    <div class="node"><b>② 体检</b>analyze 各源指标+对齐校验</div><span class="arr">→</span>
+    <div class="node"><b>③ 分轨</b>stems 每源 6 分轨</div><span class="arr">→</span>
+    <div class="node"><b>④ 择优</b>select 逐声部打分</div><span class="arr">→</span>
+    <div class="node"><b>⑤ 合成</b>master 重组+母带</div><span class="arr">→</span>
+    <div class="node"><b>⑥ 验收</b>A/B 对比试听</div>
+  </div>
+  <div class="subs">
+    <div class="sub"><b>择优方式：</b>按活跃电平 + SNR − 削波惩罚逐声部选最优；<code>--map drums=02_vertical</code> 可手工指定来源，不做盲目平均。</div>
+    <div class="sub"><b>人声分支：</b>明显偏硬用 <code>--vocal-soften</code> 柔化 + 放宽压缩；只是略靠前用 <code>--vocal-gain</code> 压电平。</div>
+    <div class="sub"><b>输出：</b>一条成品音频 + <code>--compare-single</code> 最佳单源 A/B 版 + <code>master_report.json</code>。</div>
+  </div>
+  <div class="ok"><b>门禁：</b>对齐偏差 ≤ 0.15s；母带响度/真峰值未达标直接失败并改名 <code>.rejected</code>。</div>
+</div>
+
+<!-- E -->
+<div class="card ml" data-l="E">
+  <div class="ml-head"><span class="tag">主线 E</span><h3>指定声部合成（声明式）</h3>
+    <span class="meta">用户说哪段归哪个声部 · 不让模型猜，也不必先分轨</span></div>
+  <div class="flow">
+    <div class="node"><b>① 列文件</b>按给定顺序编号</div><span class="arr">→</span>
+    <div class="node"><b>② 声明</b>template / 大白话</div><span class="arr">→</span>
+    <div class="node"><b>③ 确认表</b>parse 原样给用户核对</div><span class="arr">→</span>
+    <div class="node"><b>④ 点头</b>改口则重新出表</div><span class="arr">→</span>
+    <div class="node"><b>⑤ 合成</b>run 对齐+混合+母带</div><span class="arr">→</span>
+    <div class="node"><b>⑥ 交付</b>声明清单报告</div>
+  </div>
+  <div class="subs">
+    <div class="sub"><b>声明写法：</b>「第一段是鼓，第二段是贝斯」；同声部按比例 <code>60% + 40%</code>；或「择优选一条」。</div>
+    <div class="sub"><b>解析分支：</b>有 errors → 用人话请用户改正，不猜着跑；有 warnings → 逐条念给用户确认。</div>
+    <div class="sub"><b>底稿补齐：</b>声明 <code>底稿=现场混音.wav</code>，缺的声部从底稿分轨补齐；环境缺失就如实告知没补齐。</div>
+    <div class="sub"><b>选项：</b><code>--dry-run</code> 只预览、<code>--balance</code> 拉平电平（±6dB）、<code>--manifest</code> 结构化清单。</div>
+  </div>
+  <div class="warn"><b>硬边界：</b>未展示「声部声明确认表」并得到用户点头，绝不合成；未声明声部留空且如实说明，不编造。</div>
+</div>
+
+<!-- D -->
+<div class="card ml" data-l="D">
+  <div class="ml-head"><span class="tag">主线 D</span><h3>视频歌词生成</h3>
+    <span class="meta">不改声音，只出带时间轴的歌词字幕</span></div>
+  <div class="flow">
+    <div class="node"><b>① 用户给歌词</b>直接对时/对齐</div><span class="arr">→</span>
+    <div class="node"><b>② 有歌名原唱</b>先搜同步歌词</div><span class="arr">→</span>
+    <div class="node"><b>③ 不知道歌名</b>试识别→反查</div><span class="arr">→</span>
+    <div class="node"><b>④ 找不到</b>全文识别兜底</div><span class="arr">→</span>
+    <div class="node"><b>⑤ 输出</b>LRC / SRT / TXT / ASS</div>
+  </div>
+  <div class="subs">
+    <div class="sub"><b>优先级不可跳级：</b>搜到的真歌词永远比机器识别准（识别会把「鼓点」听成「古典」）。</div>
+    <div class="sub"><b>识别校对：</b><code>--asr-cache</code> 复用缓存、<code>--asr-extra</code> 合并第二套识别交叉校对；已做繁简统一、空段与重复幻觉过滤。</div>
+    <div class="sub"><b>微调：</b><code>--offset</code> 平移时间轴、<code>--ass</code> 带样式字幕、<code>--stem</code> 改文件名前缀。</div>
+    <div class="sub"><b>附带：</b><code>_report.json</code> 记录来源方式、置信度、匹配到的歌名与原唱。</div>
+  </div>
+</div>
+
+<h2><span class="n">3</span>全部功能清单</h2>
+<p class="lead">按模块归类，覆盖 Skill 的全部能力。</p>
+<div class="grid2">
+  <div class="fcard">
+    <h3>① 清理与修复（主线 A）</h3>
+    <ul>
+      <li><b>体检诊断：</b>响度、频谱重心、底噪/SNR、工频、窄峰是否乐音、开场何时进入演奏、问题清单</li>
+      <li><b>去嗡声：</b>电源哼声（50/60Hz 及谐波）、空调/变压器低频轰鸣、宽带嘶声；可分开调档 <code>--hum</code></li>
+      <li><b>降噪：</b>谱门限降噪，自动强度或 <code>--denoise</code>；噪底用谱域最小统计，不误把轻演奏当噪声</li>
+      <li><b>下扩展器：</b>收紧停顿尾音与串音，<code>auto/on/off</code>，只在总线做一次</li>
+      <li><b>去混响：</b>只作用 300Hz 以上、两声道共用掩码；强度过大变闷时可上分离式模型</li>
+      <li><b>频段平衡：</b>宽 Q 修正，减法优先、提升 ≤ +6dB、衰减 ≤ −9dB；乐音基频禁止静态陷波</li>
+      <li><b>动态 EQ：</b>按 1s 步长切段，每段 ±2.5dB 时变微调（副歌/主歌不同处理），可关或调粗细</li>
+      <li><b>头尾去人声：</b>区分讲话 / 掌声 / 音乐，只压人声轨保留伴奏与掌声，静音但绝不裁时长</li>
+      <li><b>低频单声道化、高通、共振修正</b></li>
+      <li><b>听感与背景：</b>口语描述 <code>--feedback</code>、录制背景 <code>--context</code>、用途 <code>--destination</code></li>
+      <li><b>人声定向：</b><code>--vocal-boost</code> 提人声、<code>--vocal-reverb</code> 只给人声加轻混响</li>
+      <li><b>混音空间：</b>极轻混响 + Mid/Side 立体声宽度（排在静音之后）</li>
+    </ul>
+  </div>
+  <div class="fcard">
+    <h3>② 分轨与逐轨处理（A / C）</h3>
+    <ul>
+      <li><b>6 分轨：</b>鼓 / 贝斯 / 人声 / 吉他 / 钢琴 / 其他；BS-RoFormer 为主，demucs 可回退</li>
+      <li><b>两轨模式：</b><code>--two-stems vocals</code> 只分人声/伴奏</li>
+      <li><b>逐轨分析：</b>每轨测 RMS / SNR / 频谱重心 / 低频占比 / 工频，据此开处方</li>
+      <li><b>三层结构：</b>保底原混合 + 分轨层逐轨音色 EQ + 总线全局 EQ</li>
+      <li><b>分轨落盘复用：</b><code>&lt;源名&gt;_stems/</code> 全程保留，重跑默认复用，<code>--re-separate</code> 才重分</li>
+      <li><b>权重与设备：</b><code>--stems-weight</code>、<code>--extract</code>、<code>--device mps/cpu</code></li>
+      <li><b>分层降级：</b>Tier 0 开箱可用 → Tier 1 六分轨 → Tier 2 额外乐器模型（UVR/MDX）</li>
+    </ul>
+  </div>
+  <div class="fcard">
+    <h3>③ 母带、校验与视频（A / C / E）</h3>
+    <ul>
+      <li><b>母带三件事：</b>母线压缩 + 响度定标（默认 -14 LUFS）+ 过采样真峰值限幅，全部落在最终交付文件</li>
+      <li><b>响度闭环：</b>渲染后实测再补差（最多 2 轮）；未达标拒绝交付，定稿保留可重做</li>
+      <li><b>独立母带：</b><code>master &lt;定稿&gt;</code> 换目标/换平台只重跑母带；<code>--video</code> 直接封装进 mp4</li>
+      <li><b>长度与速度契约：</b>样本数完全一致、播放速度绝对不变，双重校验不通过不交付</li>
+      <li><b>视频回封：</b>画面 <code>copy</code> 原样保留，不改帧数/分辨率/编码</li>
+      <li><b>线性缩放：</b>合成超 0dBFS 只线性缩放，绝不硬削波</li>
+    </ul>
+  </div>
+  <div class="fcard">
+    <h3>④ 报告、交互与文件管理</h3>
+    <ul>
+      <li><b>小白入口：</b><code>guide</code> 5 道选择题、<code>feedback-help</code>、<code>context-help</code>、声部填空模板</li>
+      <li><b>HTML 主报告：</b>结论指标 + 逐轨卡片 + EQ 曲线 + 频段对比 + 段落热力图 + 结构时间轴 + 局限与复听</li>
+      <li><b>右侧调参面板：</b>拖滑杆 → 曲线/听感/精确参数同步 → 一键生成下一步命令与提示词</li>
+      <li><b>双通道调参：</b><code>--feedback</code> 口语近似，<code>--tune</code> 精确 dB/开关且优先</li>
+      <li><b>三种报告：</b>HTML（可看可听可调）、MD（贴聊天）、JSON（机器读）</li>
+      <li><b>批量与落盘：</b>目录递归处理，单个失败不中断；结果/分轨/定稿/中间文件默认都在源素材所在盘</li>
+      <li><b>产物保留与清理：</b>默认全部保留；<code>clean</code> 先列清单，<code>--yes</code> 才移入系统废纸篓</li>
+      <li><b>环境安装：</b><code>bootstrap</code> 装分轨环境，<code>--extra</code> 装额外模型</li>
+    </ul>
+  </div>
+  <div class="fcard">
+    <h3>⑤ 各分支专属能力</h3>
+    <ul>
+      <li><b>B 整理：</b>双特征波峰对齐、识别 AB Roll/重复机位、主时间轴拼接、按能量定位歌曲段、分段表可手改、按画面相似度分机位、按歌裁切统一命名、覆盖清单</li>
+      <li><b>C 择优：</b>多源客观体检（LUFS/LRA/真峰值/削波/SNR/频段/立体声）、对齐校验、逐声部打分择优、手工覆写来源、A/B 单源对比、人声柔化/压电平</li>
+      <li><b>E 声明：</b>真实文件编号、声明模板、大白话解析、确认表与 errors/warnings、权重分布与择优选一条、起音波峰对齐、底稿补齐、电平拉平、声明清单报告</li>
+      <li><b>D 歌词：</b>四级来源优先级、同步歌词搜索、试识别反查歌名、全文 ASR 兜底、两套识别交叉校对、时间轴平移、LRC/SRT/TXT/ASS 输出、置信度报告</li>
+    </ul>
+  </div>
+</div>
+
+<h2><span class="n">4</span>常见分支怎么选</h2>
+<div class="card">
+<table>
+<tr><th>你的情况</th><th>走哪条 / 怎么做</th></tr>
+<tr><td>一条素材声音不好听</td><td>主线 A：体检 → 预演 → 清理 → 看报告调参</td></tr>
+<tr><td>多机位 + 多条录音，要分清、按歌分好给剪辑</td><td>主线 B：只整理，<b>不改声音</b></td></tr>
+<tr><td>同一首歌多份素材，要挑最好的合成成品</td><td>先 B 分好组 → 主线 C 择优 + Master</td></tr>
+<tr><td>自己指定哪段当鼓/贝斯/人声</td><td>主线 E：先给确认表，点头后合成</td></tr>
+<tr><td>给视频配歌词字幕</td><td>主线 D：有歌词/歌名优先搜，最后才识别</td></tr>
+<tr><td>视频素材想清理</td><td>主线 A 强制两步：先只出音频试听确认 → <code>mux</code> 回封（纯音频无需这一步）</td></tr>
+<tr><td>想改响度目标 / 换发布平台</td><td>只重跑 <code>master &lt;定稿&gt;</code>，不必重跑清理和分轨</td></tr>
+<tr><td>第二轮听着还不对</td><td>打开 HTML 报告 → 拖滑杆 → 用生成的 <code>--tune</code> 命令，别重复传同一句听感</td></tr>
+<tr><td>纯器乐 / 没演唱</td><td><code>--mute-scope none</code>，避免把乐器误当人声压掉</td></tr>
+<tr><td>分轨环境没装 / 模型失败</td><td>自动降级到 Tier 0，并在报告里写明未做到什么</td></tr>
+</table>
+</div>
+
+<h2><span class="n">5</span>命令入口速查</h2>
+<div class="card">
+<table>
+<tr><th>脚本</th><th>子命令（对应功能）</th></tr>
+<tr><td><code>audioclean.py</code><br>主线 A</td><td><code>guide</code> 选择题 · <code>feedback-help</code>/<code>context-help</code> 话术 · <code>analyze</code> 体检 · <code>run</code> 清理（<code>--dry-run</code> 预演 / <code>--audio-only</code> 只出音频 / <code>--stage clean</code> 只清理）· <code>master</code> 单独母带 · <code>mux</code> 回封视频 · <code>bootstrap</code> 装分轨环境 · <code>clean</code> 清理中间文件</td></tr>
+<tr><td><code>material_organize.py</code><br>主线 B</td><td><code>self-test</code> · <code>align</code> 波峰对齐 · <code>segments</code> 定位歌曲段 · <code>cut</code> 分组裁切（默认预览，<code>--run</code> 执行）</td></tr>
+<tr><td><code>multisource_master.py</code><br>主线 C</td><td><code>self-test</code> · <code>analyze</code> · <code>stems</code> · <code>select</code> · <code>master</code> · <code>run</code> 一键跑完</td></tr>
+<tr><td><code>stem_assign.py</code><br>主线 E</td><td><code>guide</code> · <code>self-test</code> · <code>template</code> 填空表 · <code>parse</code> 出确认表 · <code>run</code> 按确认表合成</td></tr>
+<tr><td><code>video_lyrics.py</code><br>主线 D</td><td><code>self-test</code> · <code>fetch</code> 搜同步歌词 · <code>build</code> 按优先级生成歌词</td></tr>
+</table>
+</div>
+
+<h2><span class="n">6</span>不可违反的底线</h2>
+<div class="rules">
+  <div class="rule"><b>① 不变速、严格等长</b>只改音色/响度/噪声；长度与速度校验不通过绝不交付。</div>
+  <div class="rule"><b>② 先音频、后视频</b>视频必须先出 WAV 给用户试听点头，再原样贴回画面。</div>
+  <div class="rule"><b>③ 原素材只读、产物保留</b>所有输出建在原素材所在盘；现有文件与分轨/定稿一律不删，除非用户明确要求。</div>
+  <div class="rule"><b>④ 先确认再处理</b>主线靠选择题定位；声部确认表、歌曲分段表必须给用户核对。</div>
+  <div class="rule"><b>⑤ 不达标不交付</b>母带响度/真峰值未达标改名 <code>.rejected</code>；降级如实说明，不假装成功。</div>
+</div>
+
+<footer>基于 SKILL.md / README.md / 五个 CLI 脚本整理 · 旧版详细说明仍见 <code>docs/skill-flow.html</code></footer>
+</div>
+</body>
+</html>
