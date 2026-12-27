@@ -21,6 +21,11 @@ description: 五条主线：①「音频清理」——清理乐队现场录音/
 >    若仍按 1 声道读会把左右交错采样错当单声道，音频直接慢一倍）。
 >    引擎在 `pipeline.finalize()` 做帧数契约 + `media.speed_check()` 包络相关性校验，
 >    不通过即拒绝交付；报告里「速度 ✅ 不变」必须为通过状态。
+>    **交付采样率必须跟随原素材**：6 分轨模型固定 44.1kHz，单独跑 `master <定稿>` 时
+>    必须按 `<定稿>.stage.json` 的 `sample_rate` 还原（如 48kHz 原片 → 48kHz 成品），
+>    否则成品在 48kHz 工程里会被按错采样率播放，听感就是「速度/音高变了」。
+>    另外交付前跑 `fidelity.check_naturalness()`：频谱重心偏移、频带倾斜或对数谱相关
+>    超标即判加工过度（听起来不自然、像变了音高），自动切保真档重做一次，仍不过就拒绝交付。
 > 2. **先音频、后视频**：视频素材在 `run` 阶段**一律只输出 `<原名>_clean.wav`**
 >    （`--audio-only` 已默认开启，显式写上也兼容），交用户试听确认；用户点头后才用
 >    `python3 scripts/audioclean.py mux <原视频> <确认的_clean.wav> --out <输出目录>`
@@ -752,7 +757,8 @@ python3 scripts/video_lyrics.py build <视频> --title "歌名" --artist "原唱
 | 纯器乐 / FREE JAM / 没有演唱 | `--mute-scope none`（禁止把乐器误当人声压掉），低 SNR 时配 `--stems-weight 0.6` 保留更多原混合；单声道异常时改用 `--stems off` |
 | 人声要突出一点 | `--vocal-boost 2.5`（只提 vocals 轨，乐器不动） |
 | 人声忽大忽小、要压住并提响度 | `--vocal-comp medium --vocal-boost 3`（仅 vocals 轨 3:1 压缩 + makeup 抬响度，乐器动态不动；档位 off/light/medium/strong） |
-| 人声整句忽大忽小 / 开头一段明显小声，要整体平衡 | `--vocal-level medium`（仅 vocals 轨按乐句电平做慢速增益骑行：补小声句最多 +12dB、压过响句最多 −3dB，静音不抬底噪，再接 `--vocal-comp medium`；档位 off/gentle/medium/strong） |
+| 人声整句忽大忽小 / 开头一段明显小声，要整体平衡 | `--vocal-level medium`（仅 vocals 轨按乐句电平做慢速增益骑行：补小声句最多 +12dB、压过响句最多 −3dB，静音不抬底噪，再接 `--vocal-comp medium`；档位 off/gentle/medium/strong）。人声只需「稍微突出一点点」时调高 `--vocal-level-db`（如 −17.5），比加大 `--vocal-boost` 更有效（前置增益会被均衡器抵消） |
+| 整体前小后大 / 各段忽大忽小、乐器也不均 | `--section-level auto`（默认开启，=medium，±4dB 慢速段落电平均衡，消除前后落差、静音不抬底噪；档位 gentle/medium/strong/off） |
 | 人声某个字/某一句还要更响（如开头三个字） | `--vocal-boost-region 63.15-65.95:4`（START-END:dB，仅 vocals 轨该时段额外线性增益，两端 60ms 淡变，可重复传多段）；配合 `--vocal-level medium --vocal-comp medium` 使用 |
 | 只给人声加一点混响 | `--vocal-reverb -15`（湿声 dB，只作用 vocals 轨，不糊乐器与底噪） |
 | 先试听音频再合成视频（视频必走，音频无需） | 第一步 `run` 默认只出 `<原名>_clean.wav`（`--audio-only` 可省略）；用户确认后第二步 `audioclean.py mux <原视频> <确认的_clean.wav> --out <输出目录>` 原样贴回画面 |
@@ -918,7 +924,8 @@ python3 scripts/video_lyrics.py build <视频> --title "歌名" --artist "原唱
 
 **长度与速度契约（硬性）**：输出音频样本数与输入完全一致，**播放速度绝对不变**；
 视频回封以视频流时长对齐（`apad` + `-shortest`），且必须按裸流真实采样率/声道数读取。
-每一条输出都要通过「长度校验 ✅ / 速度 ✅ 不变」，不通过不得交付。
+每一条输出都要通过「长度校验 ✅ / 速度 ✅ 不变 / 自然度 ✅」，不通过不得交付；
+交付采样率必须与原素材一致（单独母带按交接单还原）。
 不建议用其它工具再裁切，否则回贴时间轴会偏。
 
 **落盘契约（硬性）**：
@@ -964,7 +971,8 @@ python3 scripts/video_lyrics.py build <视频> --title "歌名" --artist "原唱
 
 - [ ] 开工前已问「发到哪里」「要不要 Master」；发社交媒体默认 Master + -14 LUFS，用户说只清理则不提响度
 - [ ] 视频素材已走两阶段：`run` 只出 WAV 给用户确认，确认后才 `mux` 回封视频；纯音频素材已直接交付成品
-- [ ] 长度校验 ✅ 且「速度 ✅ 不变」（禁止任何变速；不得因声道/采样率声明错位导致音频变慢/变快）
+- [ ] 长度校验 ✅ 且「速度 ✅ 不变」（禁止任何变速；不得因声道/采样率声明错位导致音频变慢/变快；交付采样率与原素材一致）
+- [ ] 自然度 ✅（频谱重心/倾斜/谱相关未越过护栏；若触发保真档重做，以最终报告 `naturalness_check` 为准）
 - [ ] `.report.html` 已生成，双击能开（file:// 下不报错），曲线/时间轴/声部卡片有内容
 - [ ] 附录里「处理了 N 维」没有该做却标成"无需处理"的项
 - [ ] Master 打开时实测响度与目标偏差 ≤ 0.6 LU、True Peak ≤ -1.0 dBTP（不许为躲峰值砍增益导致响度不足）

@@ -34,6 +34,14 @@ VOCAL_COMP_PRESETS: Dict[str, Optional[dict]] = {
                    release_ms=100.0, knee_db=6.0, makeup_db=6.0),
 }
 
+# 全曲段落电平均衡档位：按滑窗活跃电平做慢速增益骑行，消除前小后大 / 段落忽大忽小。
+SECTION_LEVEL_PRESETS: Dict[str, Optional[dict]] = {
+    "off": None,
+    "gentle": dict(max_boost_db=2.5, max_cut_db=2.5, window_sec=4.0, smooth_sec=12.0),
+    "medium": dict(max_boost_db=4.0, max_cut_db=4.0, window_sec=4.0, smooth_sec=10.0),
+    "strong": dict(max_boost_db=6.0, max_cut_db=6.0, window_sec=4.0, smooth_sec=8.0),
+}
+
 # 人声轨自动电平均衡档位：按乐句电平做慢速增益骑行，只补/压整句电平差，
 # 与 vocal_comp（音节级压缩）叠加使用。target_db 参考 vocals 轨经 gain_db 后的
 # 句级电平（本工程实测活跃中位约 -21 dBFS）；静音低于 gate_db 时增益回 0dB。
@@ -118,6 +126,8 @@ class ProcessPlan:
     vocal_comp: Optional[dict] = None
     # 仅对人声轨施加的乐句级电平均衡（off/gentle/medium/strong 的具体参数，None = 不做）
     vocal_level: Optional[dict] = None
+    # 全曲段落电平均衡（消除前小后大；None = 不做）
+    section_level: Optional[dict] = None
     # 仅对人声轨施加的分段/字句级增益：[{start_sec, end_sec, gain_db, fade_ms}]
     vocal_region_boosts: List[dict] = field(default_factory=list)
     stems: Dict[str, StemPlan] = field(default_factory=dict)
@@ -134,6 +144,64 @@ class ProcessPlan:
     # 段落动态均衡（时变 EQ）：(start, end, [4 带增益 dB])，按歌曲走势变化
     dynamic_tone: List[Tuple[float, float, List[float]]] = field(default_factory=list)
     tone_strength: str = "auto"
+    # 交付前自然度自检不通过时，已自动收敛到保真档
+    fidelity_fallback: bool = False
+
+    def ensure_tone_fidelity(self) -> None:
+        """限制宽频 EQ 的总倾斜，防止把远/闷的录音硬改成亮/薄（听感像变了音高）。"""
+        import numpy as np
+        from . import dsp
+
+        freqs = np.array([80, 110, 150, 200, 280, 450, 800, 1300, 2000, 3200, 5000, 7000], dtype=float)
+        resp = dsp.eq_response_db(self.eq, 44100.0, freqs)
+        lo = float(np.median(resp[(freqs >= 100) & (freqs <= 300)]))
+        hi = float(np.median(resp[(freqs >= 1500) & (freqs <= 7000)]))
+        tilt = hi - lo
+        # 窄带陷波（q>=4）与高通是治病的，不参与音色倾斜收敛
+        broad = [n for n in self.eq if n.kind not in ("highpass", "lowpass", "notch") and n.q < 4]
+        if lo >= -2.5 and hi <= 2.0 and tilt <= 3.0:
+            return
+        k_lo = min(1.0, abs(-2.5) / max(abs(lo), 1e-6)) if lo < -2.5 else 1.0
+        k_hi = min(1.0, 2.0 / max(hi, 1e-6)) if hi > 2.0 else 1.0
+        k_tilt = min(1.0, 3.0 / max(tilt, 1e-6)) if tilt > 3.0 else 1.0
+        k = min(k_lo, k_hi, k_tilt)
+        for n in broad:
+            n.gain_db = round(n.gain_db * k, 2)
+        resp2 = dsp.eq_response_db(self.eq, 44100.0, freqs)
+        lo2 = float(np.median(resp2[(freqs >= 100) & (freqs <= 300)]))
+        hi2 = float(np.median(resp2[(freqs >= 1500) & (freqs <= 7000)]))
+        self.rationale.append(
+            f"音色保真护栏：静态 EQ 在 100–300Hz {lo:+.1f}dB / 1.5–7kHz {hi:+.1f}dB"
+            f"（倾斜 {tilt:+.1f}dB）过激，等比收敛至 {lo2:+.1f}dB / {hi2:+.1f}dB，"
+            "避免把原始音色改得发薄发尖")
+        if self.dynamic_tone:
+            max_db = max(abs(v) for _a, _b, g in self.dynamic_tone for v in g)
+            if max_db > 1.0:
+                s = 1.0 / max_db
+                self.dynamic_tone = [(a, b, [round(v * s, 2) for v in g])
+                                     for a, b, g in self.dynamic_tone]
+                self.tone_strength = "gentle"
+                self.rationale.append(
+                    f"音色保真护栏：段落时变均衡单段 ±{max_db:.1f}dB 收敛至 ±1.0dB，"
+                    "保留段落适应但避免整曲音色飘移")
+
+    def apply_fidelity_fallback(self) -> None:
+        """自然度自检失败后的保真档：收敛多层叠加的处理，保留用户要的均衡/压缩/响度。"""
+        for n in self.eq:
+            if n.kind not in ("highpass", "lowpass", "notch") and n.q < 4:
+                n.gain_db = round(n.gain_db * 0.25, 2)
+        self.dynamic_tone = []
+        self.tone_strength = "off"
+        self.denoise = round(self.denoise * 0.5, 3)
+        self.expander_enable = False
+        self.dereverb = False
+        self.mix_space_enable = False
+        self.master_comp = "light"
+        self.master_strength = "light"
+        self.fidelity_fallback = True
+        self.warnings.append(
+            "自然度自检未通过（音色/动态偏离原片过大）→ 已自动切到保真档："
+            "收敛宽频 EQ、关闭时变均衡与扩展器、降噪减半、母线压缩改 light")
 
     def as_dict(self) -> dict:
         return {
@@ -180,6 +248,7 @@ class ProcessPlan:
             },
             "vocal_comp": self.vocal_comp,
             "vocal_level": self.vocal_level,
+            "section_level": self.section_level,
             "vocal_region_boosts": self.vocal_region_boosts,
             "master": {
                 "enabled": self.master_enable,
@@ -345,6 +414,8 @@ def build_plan(d: Diagnosis, profile: str = "band-live-video",
                vocal_reverb_wet_db: float = 0.0,
                vocal_comp: str = "off",
                vocal_level: str = "off",
+               vocal_level_target_db: Optional[float] = None,
+               section_level: str = "auto",
                vocal_region_boosts: Optional[List[dict]] = None,
                stem_region_boosts: Optional[List[dict]] = None) -> ProcessPlan:
     p = ProcessPlan()
@@ -672,9 +743,20 @@ def build_plan(d: Diagnosis, profile: str = "band-live-video",
             f"attack {comp['attack_ms']:.0f}ms / release {comp['release_ms']:.0f}ms、"
             f"makeup {comp['makeup_db']:+.1f}dB（收紧人声动态并抬响度，乐器轨不动）")
 
+    sl_key = "medium" if section_level == "auto" else section_level
+    sl = SECTION_LEVEL_PRESETS.get(sl_key)
+    if sl is not None:
+        p.section_level = dict(sl)
+        p.rationale.append(
+            f"全曲段落电平均衡（{sl_key}）：按 4s 滑窗把各段拉向活跃电平中位数，"
+            f"增益限 ±{sl['max_boost_db']:.1f}dB 并长窗平滑，静音不抬底噪"
+            "（消除前小后大，各乐器与人声整体前后一致）")
+
     lvl = VOCAL_LEVEL_PRESETS.get(vocal_level)
     if lvl is not None:
         p.vocal_level = dict(lvl)
+        if vocal_level_target_db is not None:
+            p.vocal_level["target_db"] = round(float(vocal_level_target_db), 2)
         p.rationale.append(
             f"人声单独电平均衡（{vocal_level}）：仅 vocals 轨按乐句电平做增益骑行，"
             f"目标 {lvl['target_db']:.1f}dBFS、最多提 {lvl['max_boost_db']:+.0f}dB / "
@@ -713,6 +795,7 @@ def build_plan(d: Diagnosis, profile: str = "band-live-video",
                 f"局部提升：仅 {who} 在 {seg_desc} 额外线性增益"
                 f"（两端 raised-cosine 淡变防爆音，其余时段与其它轨完全不动）")
 
+    p.ensure_tone_fidelity()
     return p
 
 

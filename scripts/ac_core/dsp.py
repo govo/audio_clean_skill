@@ -963,3 +963,48 @@ def tone_curve_db(freqs: np.ndarray, gains_db, centers=TONE_BAND_CENTERS) -> np.
     idx = np.clip(idx, 0, len(lc) - 2)
     w = np.clip((logf - lc[idx]) / (lc[idx + 1] - lc[idx]), 0.0, 1.0)
     return g[idx] * (1 - w) + g[idx + 1] * w
+
+
+def level_sections(raw_path: str, fs: float, channels: int,
+                   max_boost_db: float = 4.0, max_cut_db: float = 4.0,
+                   window_sec: float = 4.0, smooth_sec: float = 10.0,
+                   gate_db: float = -48.0) -> dict:
+    """全曲段落电平均衡（慢速增益骑行，消除前小后大 / 段落忽大忽小）。
+
+    按 window_sec 滑窗估单声道 RMS，向活跃段中位数拉齐并限制在
+    [−max_cut_db, +max_boost_db]，再用长 Hann 核平滑后线性插值回样本；
+    低于 gate_db 的静音段增益恒为 0dB，不抬底噪。等长、等速、原地写回 f32 裸流。
+    """
+    x = np.fromfile(raw_path, dtype="<f4").reshape(-1, channels).astype(np.float32)
+    n = x.shape[0]
+    if n < int(0.5 * fs):
+        return {"applied": False, "reason": "too_short"}
+    win = max(1, int(round(window_sec * fs)))
+    hop = max(1, win // 4)
+    nwin = max(1, (n - win) // hop + 1)
+    mono = x.mean(axis=1).astype(np.float64)
+    cs = np.concatenate([[0.0], np.cumsum(mono * mono)])
+    starts = np.arange(nwin, dtype=np.int64) * hop
+    ends = np.minimum(starts + win, n)
+    lv = 10.0 * np.log10((cs[ends] - cs[starts]) / np.maximum(ends - starts, 1) + 1e-14)
+    active = lv > gate_db
+    if active.sum() < 3:
+        return {"applied": False, "reason": "no_active_audio"}
+    target = float(np.median(lv[active]))
+    g = np.clip(target - lv, -max_cut_db, max_boost_db)
+    g[~active] = 0.0
+    half = max(1, int(round(smooth_sec / hop)))
+    k = np.hanning(2 * half + 1)
+    g = np.convolve(np.pad(g, (half, half), mode="edge"), k, mode="valid") / k.sum()
+    pos = np.minimum(starts + win * 0.5, n - 1).astype(np.float64)
+    curve = np.interp(np.arange(n, dtype=np.float64), pos, g).astype(np.float32)
+    spread_before = float(np.percentile(lv[active], 90) - np.percentile(lv[active], 10))
+    lv_after = lv + g
+    spread_after = float(np.percentile(lv_after[active], 90) - np.percentile(lv_after[active], 10))
+    x *= (10.0 ** (curve / 20.0))[:, None]
+    x.astype("<f4").tofile(raw_path)
+    return {"applied": True, "target_db": round(target, 2),
+            "max_boost_db": max_boost_db, "max_cut_db": max_cut_db,
+            "gain_range_db": [round(float(curve.min()), 2), round(float(curve.max()), 2)],
+            "active_spread_p90_p10_before_db": round(spread_before, 2),
+            "active_spread_p90_p10_after_db": round(spread_after, 2)}

@@ -103,7 +103,8 @@ python3 scripts/audioclean.py run 现场.mp4 --stems force
 | 分轨逐轨修复 | 6 分轨（鼓/贝斯/人声/吉他/钢琴/其他）→ 各自针对性处理 → 重混 |
 | 分轨质检 | 六分轨落盘/复用前自动质检（`ac_core/stems_qc.py`）：某段 ≥8s `vocals`≈静音且 `other` 占混音 >99% 判塌陷 → 作废并报错，默认不静默换模型（`--fallback-model` 可显式指定回退）；`stems.json` 无质检通过记录的分轨缓存不复用 |
 | 人声单独压缩与提响度 | `--vocal-comp light/medium/strong` 仅对 vocals 轨做 2:1/3:1/4:1 动态压缩 + makeup，`--vocal-boost` 额外抬人声电平；乐器动态不动 |
-| 人声乐句电平均衡 | `--vocal-level gentle/medium/strong` 仅对 vocals 轨做句级自动增益骑行（慢包络跟踪乐句电平，补开头/轻声句、压过响句，静音不抬底噪），先于压缩执行 |
+| 人声乐句电平均衡 | `--vocal-level gentle/medium/strong` 仅对 vocals 轨做句级自动增益骑行（慢包络跟踪乐句电平，补开头/轻声句、压过响句，静音不抬底噪），先于压缩执行；`--vocal-level-db` 可覆盖目标电平，微调人声突出量 |
+| 全曲段落电平均衡 | `--section-level auto/gentle/medium/strong/off`（默认 auto=medium）：按 4s 滑窗把各段拉向活跃电平中位数、长窗平滑、限幅 ±2.5~6dB，静音不抬底噪，消除「前小后大 / 段落忽大忽小」 |
 | 人声局部提升 | `--vocal-boost-region START-END:dB`（可重复）仅对 vocals 轨指定时间段额外线性增益（两端淡变，其余时段与乐器不动），用于点名某几个字/某一句再大声些 |
 | 分轨局部提升 | `--stem-boost-region STEM:START-END:dB`（可重复）对指定分轨某时段额外线性增益（进阶用，如某段吉他独奏） |
 | 非演奏段静音 | 开场说话、调试、走动 → 静音但**保留时长**，不裁切 |
@@ -111,7 +112,8 @@ python3 scripts/audioclean.py run 现场.mp4 --stems force
 | 用户听感 | 直接吃口语描述（闷/轰/刺/糊/听不清），转换成处理动作 |
 | 报告中调参 | HTML 里拖滑杆 → 曲线/听感/精确参数实时更新 → 生成可执行的下一步提示词 |
 | 母带 Master | 默认开启：母线压缩 + 响度定标 + 过采样真峰值限幅，**全部落在最终交付文件上**；响度按实测闭环校正（偏差 ≤0.6 LU），真峰值超限即拒绝交付；`--master off` 时目标 = **清理后实测响度**。改母带不必重跑清理：`--stage clean` 出定稿文件，`audioclean.py master <定稿>` 只做母带 |
-| 严格等长且不变速 | 样本数一致、**播放速度绝对不变**（帧数契约 + 包络相关性校验，异常拒绝交付）；视频 `-c:v copy`，帧数/分辨率/编码逐项保持 |
+| 严格等长且不变速 | 样本数一致、**播放速度绝对不变**（帧数契约 + 包络相关性校验，异常拒绝交付）；交付采样率始终跟随原素材（分轨定稿 44.1kHz 单独母带时按交接单还原源采样率，避免 48kHz 工程误读成变速变调）；视频 `-c:v copy`，帧数/分辨率/编码逐项保持 |
+| 音色保真与自然度门禁 | 方案阶段限制宽频 EQ 总倾斜与时变均衡幅度（`ProcessPlan.ensure_tone_fidelity`）；交付前对比源与成品的频谱重心、频带倾斜、对数谱相关（`ac_core/fidelity.py`），过度提亮/压平会**自动切保真档重做一次**，仍不合格则拒绝交付，防止听起来「不自然、像变了音高」 |
 | 可解释 | 每条 EQ 决策都带依据，写进报告（含"为什么不做"） |
 
 ## 目录结构
@@ -137,6 +139,7 @@ scripts/
     bs6_legacy.py               # bs_6stem 旧版 BSRoformer 原生推理（use_shared_bias + ZFTurbo 重叠相加）
     separation.py               # 六分轨：后端选择 / GPU / 质检 / stems.json 落盘与缓存复用
     stems_qc.py                 # 六分轨质检（塌陷判定：vocals≈静音且 other≈整段混音）
+    fidelity.py                 # 成品自然度自检（频谱重心/倾斜/对数谱相关，防过度处理）
     media.py                    # 探测、流式解码、等长编码、视频回封、长度/速度校验
     dsp.py                      # 滤波器、谱门限降噪、动态 EQ、LUFS、VAD、音阶判定
     analyze.py                  # 诊断（hum/窄峰/噪底/结构/问题清单）

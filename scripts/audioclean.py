@@ -59,7 +59,7 @@ import traceback
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from ac_core import master, media, pipeline, sections as sections_mod, separation, stems_analysis
+from ac_core import dsp, fidelity, master, media, pipeline, sections as sections_mod, separation, stems_analysis
 from ac_core.analyze import diagnose
 from ac_core.intent import (apply_tune, context_prompt, feedback_prompt, load_tune,
                             parse_context, parse_feedback)
@@ -350,6 +350,8 @@ def run_one(src: str, args, out_root: str, in_root: str, index: int, total: int)
                           vocal_reverb_wet_db=getattr(args, "vocal_reverb", 0.0) or 0.0,
                           vocal_comp=getattr(args, "vocal_comp", "off"),
                           vocal_level=getattr(args, "vocal_level", "off"),
+                          vocal_level_target_db=getattr(args, "vocal_level_db", None),
+                          section_level=getattr(args, "section_level", "auto"),
                           vocal_region_boosts=_parse_vocal_region_boosts(
                               getattr(args, "vocal_boost_region", None)),
                           stem_region_boosts=_parse_stem_region_boosts(
@@ -494,6 +496,8 @@ def run_one(src: str, args, out_root: str, in_root: str, index: int, total: int)
                                   vocal_reverb_wet_db=getattr(args, "vocal_reverb", 0.0) or 0.0,
                                   vocal_comp=getattr(args, "vocal_comp", "off"),
                                   vocal_level=getattr(args, "vocal_level", "off"),
+                                  vocal_level_target_db=getattr(args, "vocal_level_db", None),
+                                  section_level=getattr(args, "section_level", "auto"),
                                   vocal_region_boosts=_parse_vocal_region_boosts(
                                       getattr(args, "vocal_boost_region", None)),
                                   stem_region_boosts=_parse_stem_region_boosts(
@@ -521,11 +525,20 @@ def run_one(src: str, args, out_root: str, in_root: str, index: int, total: int)
                 info = pipeline.render_tier0(src, diag, plan, raw)
                 _log(f"      渲染：{info['seconds']}s", quiet)
 
+            raw_fs = raw_sr or diag.sample_rate
+            raw_ch = info.get("raw_channels") or diag.channels
+            if plan.section_level:
+                sl_info = dsp.level_sections(raw, raw_fs, raw_ch, **plan.section_level)
+                if sl_info.get("applied"):
+                    _log(f"      全曲段落电平均衡：活跃段离散度 "
+                         f"{sl_info['active_spread_p90_p10_before_db']:.1f} → "
+                         f"{sl_info['active_spread_p90_p10_after_db']:.1f}dB"
+                         f"（增益 {sl_info['gain_range_db'][0]:+.1f}~{sl_info['gain_range_db'][1]:+.1f}dB）",
+                         quiet)
+
             # ---- 定稿：渲染裸流 → float WAV（母带阶段的输入）----
             # 清理链不做整体增益、不做限幅；响度与真峰值全部留给母带，
             # 这样母带可以基于定稿文件独立重跑（换目标不必重跑分轨与清理）。
-            raw_fs = raw_sr or diag.sample_rate
-            raw_ch = info.get("raw_channels") or diag.channels
             pipeline.write_premaster(raw, premaster_path, raw_fs, raw_ch)
 
             # 目标响度：master off / 存档 → 以**清理后实测**为准。
@@ -539,6 +552,7 @@ def run_one(src: str, args, out_root: str, in_root: str, index: int, total: int)
                 _log(f"      保持响度：目标 = 清理后实测 {plan.target_lufs:.1f} LUFS", quiet)
 
             master_res = None
+            nat = {"ok": True, "skipped": True, "metrics": {}, "reasons": []}
             if stage == "clean":
                 _log(f"      只清理（--stage clean）：定稿文件 {premaster_path}", quiet)
                 _log("      母带留到下一阶段："
@@ -567,6 +581,49 @@ def run_one(src: str, args, out_root: str, in_root: str, index: int, total: int)
                      f"{master_res['true_peak_dbfs']:.1f} dBTP · "
                      f"LRA {master_res.get('lra')}（目标 {plan.target_lufs:.1f} / "
                      f"{master_res['true_peak_limit_dbtp']:.1f} dBTP）", quiet)
+
+                # 自然度门禁：检出「层层叠成亮/薄/平、听感像变速变调」的过度处理，
+                # 自动切保真档重做一次；仍不合格就拒绝交付，绝不静默输出不自然成品。
+                nat = fidelity.check_naturalness(src, out_path)
+                if not nat["ok"] and not plan.fidelity_fallback:
+                    _log(f"      ⚠ 自然度自检未通过：{'；'.join(nat['reasons'])} → 切保真档重做", quiet)
+                    plan.apply_fidelity_fallback()
+                    if use_stems and stems:
+                        info = pipeline.render_stems(stems, diag, plan, raw,
+                                                     stems_weight=args.stems_weight,
+                                                     profiles=profiles)
+                        raw_sr = info.get("raw_sample_rate")
+                    else:
+                        info = pipeline.render_tier0(src, diag, plan, raw)
+                    raw_fs = raw_sr or diag.sample_rate
+                    raw_ch = info.get("raw_channels") or diag.channels
+                    if plan.section_level:
+                        dsp.level_sections(raw, raw_fs, raw_ch, **plan.section_level)
+                    pipeline.write_premaster(raw, premaster_path, raw_fs, raw_ch)
+                    raw_m = media.measure_raw_loudness(raw, raw_fs, raw_ch)
+                    spec = master.MasterSpec(
+                        target_lufs=plan.target_lufs,
+                        true_peak_dbtp=plan.true_peak_limit,
+                        comp=(plan.master_comp if plan.master_enable else "off"),
+                        lossy_headroom_db=(0.5 if lossy else None))
+                    master_res = pipeline.finalize(
+                        src, raw, out_path, diag, plan,
+                        raw_sample_rate=raw_sr,
+                        raw_channels=info.get("raw_channels"),
+                        expected_frames=info.get("rendered_frames"),
+                        audio_only=audio_only,
+                        audio_codec=args.audio_codec,
+                        audio_bitrate=args.audio_bitrate,
+                        spec=spec, premaster_path=premaster_path,
+                        work_dir=tmp,
+                        log=(lambda m: _log("      " + m, quiet)))
+                    nat = fidelity.check_naturalness(src, out_path)
+                if not nat["ok"]:
+                    raise media.MediaError(
+                        "自然度自检未通过，已拒绝交付不自然音频：" + "；".join(nat["reasons"]))
+                _log(f"      自然度自检：通过（重心比 {nat['metrics'].get('centroid_ratio')} / "
+                     f"倾斜 {nat['metrics'].get('tilt_db'):+.1f}dB / "
+                     f"谱相关 {nat['metrics'].get('log_spec_corr')}）", quiet)
                 # 母带记录：视频封装（mux）时据此复测门禁
                 try:
                     with open(os.path.splitext(out_path)[0] + ".master.json",
@@ -631,6 +688,7 @@ def run_one(src: str, args, out_root: str, in_root: str, index: int, total: int)
             "final_lufs": after.get("lufs"),
             "length_check": chk,
             "speed_check": speed,
+            "naturalness_check": nat,
             "stems": saved_stems,
             "stems_dir": stem_dir if saved_stems else None,
             "work_dir": tmp,
@@ -813,11 +871,25 @@ def run_master_only(src: str, args, out_root: str, index: int, total: int) -> di
         if os.path.isdir(out):
             out = os.path.join(out, base + ("_clean.mp4" if video else "_master.wav"))
 
+        # 交付采样率必须与**原素材**一致：分轨模型固定 44.1kHz，定稿文件随之降采样；
+        # 若单独母带按定稿的 44.1kHz 输出，放进 48kHz 工程会被误读成变速变调。
+        out_sr = side.get("sample_rate")
+        out_ch = side.get("channels")
+        if video and not out_sr:
+            vi = media.probe(video)
+            out_sr, out_ch = vi.sample_rate, vi.channels
         _log(f"[{index}/{total}] 母带：{os.path.basename(src)} → {os.path.basename(out)}", quiet)
         spec = master.MasterSpec(target_lufs=float(target), true_peak_dbtp=float(tp),
                                  comp=str(comp))
-        res = master.run_master(src, out, spec, video=video,
+        res = master.run_master(src, out, spec, sample_rate=out_sr, channels=out_ch,
+                                video=video,
                                 log=(lambda m: _log("      " + m, quiet)))
+        source_path = side.get("source")
+        if source_path and os.path.isfile(source_path) and res.get("ok"):
+            try:
+                res["naturalness_check"] = fidelity.check_naturalness(source_path, out)
+            except Exception:
+                pass
         try:
             with open(os.path.splitext(out)[0] + ".master.json", "w", encoding="utf-8") as fh:
                 json.dump(res, fh, ensure_ascii=False, indent=2)
@@ -859,7 +931,7 @@ def cmd_master(args) -> int:
         print(f"母带输入必须是已定稿的音频文件：{src}")
         return 1
     out_root = args.out or os.path.dirname(os.path.abspath(src))
-    if args.out and not os.path.isdir(args.out):
+    if args.out and not os.path.splitext(args.out)[1] and not os.path.isdir(args.out):
         os.makedirs(args.out, exist_ok=True)
     r = run_master_only(src, args, out_root, 1, 1)
     if args.json_summary:
@@ -1202,6 +1274,12 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--vocal-level", default="off", choices=["off", "gentle", "medium", "strong"],
                    help="人声轨乐句级自动电平均衡（只动 vocals 轨）：按乐句把忽大忽小/开头偏小"
                         "的人声拉齐到同一目标电平后再进压缩；静音不抬底噪")
+    r.add_argument("--vocal-level-db", type=float, default=None,
+                   help="人声乐句均衡的目标电平 dBFS（覆盖档位默认值；调高 1dB ≈ 人声整体前移 1dB）")
+    r.add_argument("--section-level", default="auto",
+                   choices=["auto", "off", "gentle", "medium", "strong"],
+                   help="全曲段落电平均衡（默认 auto=medium）：消除前小后大/段落忽大忽小，"
+                        "慢速增益骑行并对静音不抬底噪；off 关闭")
     r.add_argument("--vocal-boost-region", action="append", default=[], metavar="START-END:dB",
                    help="人声轨局部提升（可重复）：只对 vocals 轨指定时间段额外线性增益，"
                         "如 63.15-65.95:4.0 表示该段人声 +4dB（两端 60ms 淡变，其余不动）")
