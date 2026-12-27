@@ -293,7 +293,7 @@ details.card .foldbody,details.card>div{padding:2px 16px 6px}
       <div class="path">{{INPUT}}</div>
       <div class="pills">{{PILLS}}</div>
     </div>
-    <button class="btn imgbtn" id="imgbtn" title="生成单页匿名报告图片（结论/分轨/总线/频段/段落动态/局限，含 Skill 二维码与仓库链接）">生成报告图片</button>
+    <button class="btn imgbtn" id="imgbtn" title="生成单页报告图片（结论/分轨/总线/频段/段落动态/局限，含 Skill 二维码与仓库链接）">生成报告图片</button>
   </div>
   {{PLAYER}}
 
@@ -455,7 +455,7 @@ details.card .foldbody,details.card>div{padding:2px 16px 6px}
 
 <div class="modal" id="imgmodal">
   <div class="box imgbox">
-    <div class="mh"><h2>报告图片（已去除本地路径与隐私内容）</h2>
+    <div class="mh"><h2>报告图片</h2>
       <button class="x" id="imgclose" aria-label="关闭">×</button></div>
     <div class="imgtools">
       <span class="sub" id="imgstatus">正在生成…</span>
@@ -463,8 +463,7 @@ details.card .foldbody,details.card>div{padding:2px 16px 6px}
     </div>
     <div class="imgview"><img id="imgmain" alt="报告图片预览"></div>
     <p class="note">单页一张：结论 · 分轨各处理 · 总线处理 · 频段变化 · 段落动态处理 · 局限；
-      含总线 EQ 与段落动态图表，省略细节频段。右下角带 Skill 二维码、底部带仓库链接；
-      不含文件路径、录制背景自述与反馈原文。</p>
+      含总线 EQ 与段落动态图表，省略细节频段。右下角带 Skill 二维码、底部带仓库链接。</p>
   </div>
 </div>
 
@@ -1062,8 +1061,7 @@ function iHead(g){
   grad.addColorStop(0,'#4f8bff');grad.addColorStop(0.55,IC.acc);grad.addColorStop(1,IC.violet);
   g.fillStyle=grad;g.fillRect(0,0,IW,4);
   iTxt(g,'音频清理 · 处理结论',IP,52,26,IC.fg,700);
-  iTxt(g,'匿名单页长图 · 每项处理均来自客观实测',IP,74,11.5,IC.mute,500);
-  return 96;
+  return 82;
 }
 /* 段落标题：一条细分隔线 + 编号 + 标题，不加任何底色块 */
 function iSec(g,y,num,title,sub,tone){
@@ -1079,8 +1077,6 @@ function iFoot(g,h,qr){
   iLine(g,IP,y,IW-IP,y,IC.hair,1);
   iTxt(g,'Skill 仓库',IP,y+32,11,IC.dim,600);
   iTxt(g,SKILL_REPO.replace(/^https?:\/\//,''),IP,y+59,15.5,IC.acc,700);
-  iTxt(g,'音频清理 Skill · 匿名单页长图',IP,y+84,10.5,IC.mute,500);
-  iTxt(g,'不含本地路径、录制背景自述与反馈原文',IP,y+103,10.5,IC.dim,400);
   if(qr){
     const qs=88, qx=IW-IP-qs, qy=y+16;
     g.drawImage(qr,qx,qy,qs,qs);
@@ -1420,7 +1416,7 @@ function makeShareImage(qr){
   const lim=iLimits(), L=((D.sections||{}).list)||[];
   const W=IW-IP*2;
   const parts=[
-    ['01','结论','重点改动优先 · 匿名实测',null,ICONC,
+    ['01','结论','重点改动优先',null,ICONC,
       (g,cy)=>iConc(g,cy,W,r,m,dims,rows,done,acts)],
     ['02','分轨各处理',rows.length?'逐轨电平条 + 实测处方':'本轮未分轨 · 总线主要动作','violet',
       iStemHeight(rows,acts),(g,cy)=>iStems(g,cy,W,rows,acts)],
@@ -1431,7 +1427,7 @@ function makeShareImage(qr){
     ['06','局限',lim.length?'有局限 · 结论如下':'无特殊局限 · 建议复听确认','warn',
       iLimitsHeight(lim),(g,cy)=>iLim(g,cy,W,lim)]
   ];
-  let h=96;
+  let h=82;
   parts.forEach(p=>{h+=ISEC+p[4]+IBOT;});
   h=h-IBOT+IFOOT;
   const {c,g}=iCanvas(h);
@@ -1453,11 +1449,11 @@ async function makeReportImages(){
 function showImg(){
   const it=reportImg;
   $('#imgmain').src=(it&&it.data)||'';
-  $('#imgstatus').textContent=(it&&it.error)?('生成失败：'+it.error):'单页匿名报告 · 已去除本地路径与隐私内容';
+  $('#imgstatus').textContent=(it&&it.error)?('生成失败：'+it.error):'单页报告图片';
 }
 async function openImgModal(){
   $('#imgmodal').classList.add('on');
-  $('#imgstatus').textContent='正在生成匿名报告图片…';
+  $('#imgstatus').textContent='正在生成报告图片…';
   $('#imgmain').removeAttribute('src');
   reportImg=await makeReportImages();
   showImg();
