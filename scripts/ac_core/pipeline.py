@@ -2,6 +2,7 @@
 
 处理顺序（与 references/mixing-playbook.md §4 一致）
 --------------------------------------------------
+    〔仅用户要求时，vocals 轨预处理〕人声音高修正（WORLD 声码器，只改基频）
     gate(降噪, 用原始噪声轮廓) → 去混响 → 下扩展器 → HPF/hum/共振陷波 → 平衡 EQ
     → 动态 EQ → 段落动态均衡(时变 EQ) → M/S 低频单声道化
     → 静音（头尾/整段归零）
@@ -309,7 +310,9 @@ def render_stems(stems: Dict[str, str], diag: Diagnosis, plan: ProcessPlan,
                  raw_path: str, stems_weight: float = 0.85,
                  chunk_sec: float = 20.0,
                  profiles: Optional[Dict[str, object]] = None,
-                 apply_bus_gain: bool = False) -> dict:
+                 apply_bus_gain: bool = False,
+                 work_dir: Optional[str] = None,
+                 log=None) -> dict:
     """逐轨处理 → 逐块加权重混 → 总线平衡 → 写 raw。
 
     三层分工（曾经踩过的坑：分轨路径只做各轨 EQ，结果整体比 Tier0 还暗，
@@ -327,6 +330,27 @@ def render_stems(stems: Dict[str, str], diag: Diagnosis, plan: ProcessPlan,
     """
     fs, ch, _total = _probe_stems(stems)
     w = float(np.clip(stems_weight, 0.0, 1.0))
+
+    # 人声音高修正：仅在用户明确要求（plan.pitch_correct 非空）时，对 vocals 轨整轨预处理
+    # 一次（不是逐块做，否则块边界会留下音高接缝）；其它轨一律不动。
+    pitch_res = None
+    if getattr(plan, "pitch_correct", None):
+        if "vocals" not in stems:
+            pitch_res = {"applied": False,
+                         "reason": "本次分轨里没有 vocals 人声轨，无法做音高修正"}
+        else:
+            from . import pitch as pitch_mod
+            wroot = work_dir or os.path.dirname(os.path.abspath(raw_path))
+            os.makedirs(wroot, exist_ok=True)
+            out_p = os.path.join(wroot, "vocals.pitch.wav")
+            try:
+                pitch_res = pitch_mod.correct_vocals(
+                    stems["vocals"], out_p, plan.pitch_correct, log=log)
+                if pitch_res.get("applied"):
+                    stems = dict(stems)
+                    stems["vocals"] = out_p
+            except Exception as e:
+                pitch_res = {"applied": False, "error": f"{type(e).__name__}: {e}"}
 
     # 分轨层：卫兵链 + 本轨音色 EQ（tone_eq 单独传，避免把全局平衡也算进来）
     chains: Dict[str, _ChainCtx] = {}
@@ -497,7 +521,8 @@ def render_stems(stems: Dict[str, str], diag: Diagnosis, plan: ProcessPlan,
         writer.close()
     return {"rendered_samples": written, "rendered_frames": written,
             "raw_sample_rate": fs, "raw_channels": ch,
-            "seconds": round(time.time() - t0, 2), "stem_weight": w}
+            "seconds": round(time.time() - t0, 2), "stem_weight": w,
+            "pitch": pitch_res}
 
 
 def _stem_noise_profile(path: str, fs: int, ch: int) -> Optional[np.ndarray]:

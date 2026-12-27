@@ -61,6 +61,13 @@ if ! VIRTUAL_ENV="$VENV/.venv" uv pip install --python "$PY" "${PIP_ARGS[@]}" \
   exit 1
 fi
 
+step "安装音高修正依赖（pyworld / WORLD 声码器）"
+# pyworld 运行时 import pkg_resources，需要 setuptools<81（>=81 已移除该模块）。
+if ! VIRTUAL_ENV="$VENV/.venv" uv pip install --python "$PY" "${PIP_ARGS[@]}" \
+      "pyworld>=0.3" "setuptools<81"; then
+  echo "⚠ pyworld 安装失败：人声音高修正（--pitch-correct）不可用，其余功能不受影响"
+fi
+
 if [ "$WITH_EXTRA" = "1" ]; then
   step "安装 audio-separator（UVR/MDX 额外乐器模型）"
   VIRTUAL_ENV="$VENV/.venv" uv pip install --python "$PY" "${PIP_ARGS[@]}" \

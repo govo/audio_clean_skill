@@ -1,6 +1,6 @@
 ---
 name: band-live-audio-cleaner
-description: 五条主线：①「音频清理」——清理乐队现场录音/录像的环境嗡声、低频轰鸣、频段失衡与头尾非演奏杂音（说话、调试、走动），接受音频或视频的单文件或目录，输出与原素材严格等长的音频或视频（画面原样复制），长度不变以便回贴原时间轴；需要时先做 6 分轨（htdemucs_6s）逐轨分析按实测开处方再重混，按 1 秒步长做时变均衡，支持按听感描述定向优化，能区分电源哼声与低频隆隆。②「多素材整理」——把同一场排练/演出的多个机位视频与多条独立录音按音频波峰对齐、识别 AB Roll 与重复机位、定位歌曲分段、按歌分组裁切并统一命名，不做分轨、不做任何音频处理，只按时间码截取原始素材供视频剪辑。③「多源择优合成」——从同一首歌的多个机位/录音里客观体检后择优单源或 6 分轨逐声部择优重组，再 Master 并提响度，输出干净丰满的成品音频。④「视频歌词生成」——按「用户给歌词 → 按歌名/原唱搜索同步歌词 → 试识别反查已知歌曲歌词 → 最后才全文识别」的优先级生成适用于视频剪辑的 LRC/SRT/ASS 歌词。当用户提到现场录音/排练录像/演出录像、嗡嗡声、底噪、嘶声、闷/轰/糊/刺、听不清、人声/鼓/贝斯被盖住、去掉头尾说话声、分轨、混音清理、录音救回来时使用主线①；当用户提到多机位、AB Roll、多素材整理、分清哪些是哪些、按歌分组、对轨、剪辑素材整理、把空白裁掉、统一文件名时使用主线②；当用户提到从多个视频/录音里抽出更好的音频、共同合成、择优、Master、提高响度时使用主线③；当用户提到给视频做歌词、歌词字幕、同步歌词、按歌名找歌词、识别歌词时使用主线④；⑤「指定声部合成」——用户给了多段录音并声明哪段用于哪个声部（如「这段是鼓」「三段录音分别当鼓/贝斯/人声」「鼓用这个」）、要按比例分布同一声部的多段录音、或要从一条完整混音底稿补齐未单独录的声部，按确认表直接重混 Master，无需先对整条录音分轨。当用户不熟悉音频术语时，先用选择题确认意图、展示声部确认表后再执行，完整话术见 references/onboarding.md。
+description: 五条主线：①「音频清理」——清理乐队现场录音/录像的环境嗡声、低频轰鸣、频段失衡与头尾非演奏杂音（说话、调试、走动），接受音频或视频的单文件或目录，输出与原素材严格等长的音频或视频（画面原样复制），长度不变以便回贴原时间轴；需要时先做 6 分轨（htdemucs_6s）逐轨分析按实测开处方再重混，按 1 秒步长做时变均衡，支持按听感描述定向优化，能区分电源哼声与低频隆隆；**仅当用户明确要求修正音高/提到人声跑调走音时**，才用 WORLD 声码器（pyworld）对 vocals 人声轨做音高修正（默认关闭，只改人声基频、保留音色，乐器轨不动）。②「多素材整理」——把同一场排练/演出的多个机位视频与多条独立录音按音频波峰对齐、识别 AB Roll 与重复机位、定位歌曲分段、按歌分组裁切并统一命名，不做分轨、不做任何音频处理，只按时间码截取原始素材供视频剪辑。③「多源择优合成」——从同一首歌的多个机位/录音里客观体检后择优单源或 6 分轨逐声部择优重组，再 Master 并提响度，输出干净丰满的成品音频。④「视频歌词生成」——按「用户给歌词 → 按歌名/原唱搜索同步歌词 → 试识别反查已知歌曲歌词 → 最后才全文识别」的优先级生成适用于视频剪辑的 LRC/SRT/ASS 歌词。当用户提到现场录音/排练录像/演出录像、嗡嗡声、底噪、嘶声、闷/轰/糊/刺、听不清、人声/鼓/贝斯被盖住、去掉头尾说话声、分轨、混音清理、录音救回来时使用主线①；当用户提到多机位、AB Roll、多素材整理、分清哪些是哪些、按歌分组、对轨、剪辑素材整理、把空白裁掉、统一文件名时使用主线②；当用户提到从多个视频/录音里抽出更好的音频、共同合成、择优、Master、提高响度时使用主线③；当用户提到给视频做歌词、歌词字幕、同步歌词、按歌名找歌词、识别歌词时使用主线④；⑤「指定声部合成」——用户给了多段录音并声明哪段用于哪个声部（如「这段是鼓」「三段录音分别当鼓/贝斯/人声」「鼓用这个」）、要按比例分布同一声部的多段录音、或要从一条完整混音底稿补齐未单独录的声部，按确认表直接重混 Master，无需先对整条录音分轨。当用户不熟悉音频术语时，先用选择题确认意图、展示声部确认表后再执行，完整话术见 references/onboarding.md。
 ---
 
 # 乐队现场录音清理与素材整理
@@ -201,11 +201,22 @@ python3 scripts/audioclean.py run "<文件或目录>" --feedback "<用户原话>
 **处理链的固定顺序**（不可颠倒，代码里就是这条链）：
 
 ```
+〔仅用户明确要求时，vocals 轨整轨预处理〕人声音高修正（WORLD 声码器，只改基频）
 清理：降噪 → 去混响 → 下扩展器 → 高通/hum/共振/平衡 EQ → 动态 EQ → 段落时变 EQ → 低频单声道化
      → 静音（头尾讲话 / 整段归零）
 混音：极轻混响 + 立体声宽度            ← 必须在静音之后
 母带：母线压缩 → 响度定标 → 真峰值限幅 → 编码   ← 落在最终交付文件上
 ```
+
+> **一条不可违反的边界（人声音高修正）**：**默认永远不做**，只有用户明确说要修音高
+> （「跑调 / 走音 / 音不准 / 音准不稳 / 修一下音高 / 修音 / autotune」或显式
+> `--pitch-correct`）才开启；用户没提就**禁止主动加**（原唱可能故意走音/蓝调滑音/颤音）。
+> 只在 `vocals` 人声轨上做（必须走分轨），乐器轨一个样本都不动；
+> 只改基频曲线、不改频谱包络（保留共振峰/音色），输出样本数与速度不变。
+> 档位：`gentle` 轻微（保留自然颤音）/ `medium` 标准 / `strong` 强修正；
+> 可选 `--pitch-key C --pitch-scale major|minor` 按调式吸附（不给调就用最近半音）；
+> 人声轨里没检测到演唱音高（纯器乐/无人唱）或本来就在调上 → 如实说「未做改动」并写进报告，
+> **不许假装修过**；缺 pyworld 依赖 → 如实告知并给 `bootstrap` 修复命令。
 
 > **两条边界**：静音必须在混音空间之前（否则混响延迟线会吃进讲话，尾巴漏进演奏段）；
 > 渲染链不做整体增益、不做限幅（那是母带的事，且必须落在交付文件上）。
@@ -282,6 +293,42 @@ python3 scripts/audioclean.py run 素材.wav --hum strong      # 更彻底
 python3 scripts/audioclean.py master <源目录>/<名>_premaster.wav --lufs -16 --tp -1.5 --comp light
 python3 scripts/audioclean.py master <源目录>/<名>_premaster.wav --video 原视频.mp4   # 仅在试听确认后：母带直接落在最终 mp4
 ```
+
+### 人声音高修正（默认关闭，**仅在用户明确要求时**）
+
+触发条件只有两类：用户原话明确提到音高问题（「跑调 / 走音 / 音不准 / 音准不稳 / 修音 /
+修一下音高 / autotune」），或显式传 `--pitch-correct gentle|medium|strong`。
+**用户没提就绝不主动做**；也不要在没修音需求时把 `--pitch-correct` 当成"顺手优化"。
+
+```bash
+# 标准档（只对 vocals 轨；乐器轨不动；自动走分轨）
+python3 scripts/audioclean.py run 素材.mp4 --audio-only --stems force --pitch-correct medium
+# 轻微档（保留更多自然颤音）/ 强档（贴得更死）
+python3 scripts/audioclean.py run 素材.mp4 --audio-only --pitch-correct gentle
+python3 scripts/audioclean.py run 素材.mp4 --audio-only --pitch-correct strong
+# 按调式吸附（例：C 大调 / A 小调；不给 --pitch-key 就是吸附最近半音）
+python3 scripts/audioclean.py run 素材.mp4 --audio-only --pitch-correct medium \
+  --pitch-key C --pitch-scale major
+# 小白说法直接传原话即可
+python3 scripts/audioclean.py run 素材.mp4 --audio-only --feedback "主唱有点跑调，帮我修一下音高"
+```
+
+- **引擎**：WORLD 声码器（`pyworld`，工具环境 `scripts/bootstrap.sh` 安装）——harvest 估基频、
+  CheapTrick 估频谱包络、D4C 估非周期成分；**只改 f0 基频曲线，不动频谱包络**，所以共振峰/音色
+  基本不变；输出样本数与输入一致（逐样本核对），绝不改变速度。
+- **作用范围**：只有 `vocals` 轨在进入逐轨处理前整轨修正一次；`drums/bass/guitar/piano/other`
+  以及总线一概不动。所以音高修正**必须走分轨**（`_decide_stems` 会自动要求分轨；
+  用户硬要 `--stems off` 时会在报告里写明「未执行」，不假装修过）。
+- **档位**：`gentle` 修正 55%（平滑 90ms，保留自然颤音）/ `medium` 85%（35ms）/
+  `strong` 100%（10ms，最贴音高）。
+- **报告与日志**：`方案` 行含「人声音高修正 {档位}（仅 vocals 轨）」；处理后打印
+  `人声音高修正（档位，WORLD）：只动 vocals 轨，修正 N 帧，平均音准偏差 X → Y 音分`；
+  `.report.html` / `.report.md` / `.report.json`（`vocal_pitch`、`pitch`）均留记录。
+- **跳过/降级要如实说**：人声轨没有稳定演唱音高（纯器乐/无人声）或本来就在调上 → 不改文件，
+  日志/报告写「未生效：原因」；缺 pyworld 依赖 → 同样如实记录并提示
+  `python3 scripts/audioclean.py bootstrap`，不得声称已修正。
+- **交付话术**：说清「只改了人声轨的音高，乐器没动；时长/速度不变；修后仍有个别滑音/颤音」，
+  并提醒用户重点复听：人声是否更准、是否出现电子味/机械感（太强就换 `gentle`）。
 
 ### 分轨质检（脚本内置，必过）
 
@@ -621,6 +668,15 @@ python3 scripts/audioclean.py run 素材.mp4 --vocal-boost 2.5 --vocal-reverb -1
 python3 scripts/audioclean.py run 素材.mp4 --audio-only --stems force \
   --vocal-comp medium --vocal-boost 3
 
+# 人声音高修正（仅用户明确要求修音高/说人声跑调时；只动 vocals 轨，乐器不动）
+python3 scripts/audioclean.py run 素材.mp4 --audio-only --stems force \
+  --pitch-correct medium                # gentle 轻微 / medium 标准 / strong 强修正
+# 按调式吸附（例：C 大调 / A 小调；不填调则吸附到最近半音）
+python3 scripts/audioclean.py run 素材.mp4 --audio-only --stems force \
+  --pitch-correct medium --pitch-key C --pitch-scale major
+# 也可以直接说原话（由 --feedback 识别并触发）：
+python3 scripts/audioclean.py run 素材.mp4 --audio-only --feedback "人声有点跑调，帮我修一下音高"
+
 # 人声整句电平不齐（如开头第一句特别小声）：乐句级自动电平均衡 + 压缩 + 提响度
 python3 scripts/audioclean.py run 素材.mp4 --audio-only --stems force \
   --vocal-level medium --vocal-comp medium --vocal-boost 3
@@ -761,6 +817,9 @@ python3 scripts/video_lyrics.py build <视频> --title "歌名" --artist "原唱
 | 整体前小后大 / 各段忽大忽小、乐器也不均 | `--section-level auto`（默认开启，=medium，±4dB 慢速段落电平均衡，消除前后落差、静音不抬底噪；档位 gentle/medium/strong/off） |
 | 人声某个字/某一句还要更响（如开头三个字） | `--vocal-boost-region 63.15-65.95:4`（START-END:dB，仅 vocals 轨该时段额外线性增益，两端 60ms 淡变，可重复传多段）；配合 `--vocal-level medium --vocal-comp medium` 使用 |
 | 只给人声加一点混响 | `--vocal-reverb -15`（湿声 dB，只作用 vocals 轨，不糊乐器与底噪） |
+| 用户明确说人声跑调/音不准/要修音高 | `--pitch-correct medium`（只动 vocals 轨；轻微 `gentle` / 强 `strong`；`--feedback "人声跑调，帮我修一下音高"` 也能触发；按调式吸附加 `--pitch-key C --pitch-scale major`） |
+| 用户没说音高问题 | **不要开启** `--pitch-correct`（默认关闭；原唱可能故意走音/有颤音） |
+| 修完觉得机械味/电子味重 | 降档 `--pitch-correct gentle`（保留更多自然颤音/滑音），或改用调式吸附减少大跳 |
 | 先试听音频再合成视频（视频必走，音频无需） | 第一步 `run` 默认只出 `<原名>_clean.wav`（`--audio-only` 可省略）；用户确认后第二步 `audioclean.py mux <原视频> <确认的_clean.wav> --out <输出目录>` 原样贴回画面 |
 | 只要"一点点"嗡嗡声/只削轻微 | 原话带上「一点点 / 稍微」——引擎会把强度降到 0.42 倍 |
 | 只想稍减房间反射（不抹干） | `--tune '{"dereverb":true,"dereverb_amount":0.15}'`（0.05–0.6；只作用 300Hz 以上） |
@@ -951,6 +1010,7 @@ python3 scripts/video_lyrics.py build <视频> --title "歌名" --artist "原唱
 | Tier 0 | 去 hum/drone/hiss、EQ、动态 EQ、响度、视频回封（**做不了"只去人声"**，也不整段静音） | ffmpeg + numpy/scipy（开箱可用） |
 | Tier 1 | 6 分轨（drums/bass/other/vocals/guitar/piano）+ 逐轨修复 + 重混 | BS-RoFormer `bs_6stem`（`bs6_legacy` 原生推理，`bootstrap` 一键装；`htdemucs_6s` 需显式回退） |
 | Tier 2 | 额外乐器模型（UVR/MDX） | `bootstrap --extra`（audio-separator） |
+| 音高修正 | 人声轨（vocals）音高修正（WORLD 声码器：harvest/CheapTrick/D4C） | toolenv 内的 `pyworld`（`bootstrap` 一并安装；缺失时只跳过音高修正并在报告写明） |
 
 任一层失败自动回退上一层，并在 report 的「局限与风险提示」里写明未做到什么、为什么。
 **不要把降级说成成功**。
@@ -966,6 +1026,8 @@ python3 scripts/video_lyrics.py build <视频> --title "歌名" --artist "原唱
 | 视频没声音 | 容器不支持（如 webm 里放 aac）→ `--audio-codec libopus` |
 | 长度校验 ❌ | 源文件 VFR/时长异常；用 `--debug` 看日志，报告里会写明偏差 |
 | 批处理中断 | 单个失败不会中断整批；看最后汇总的失败列表 |
+| 报告说「人声音高修正未生效」 | 看原因：① 缺 pyworld → `python3 scripts/audioclean.py bootstrap`；② 没检测到演唱音高（纯器乐/无人声）或人声本来就在调上 → 属正常，不假装修过；③ 未走分轨 → 加 `--stems force` |
+| 音高修正后听着像机器人/电子味 | 降档到 `--pitch-correct gentle`；或只对局部跑调段处理；原唱故意走音/蓝调滑音时不要开启 |
 
 ## 交付前自检
 
@@ -982,6 +1044,7 @@ python3 scripts/video_lyrics.py build <视频> --title "歌名" --artist "原唱
 - [ ] 中高频相对抬了但没变刺
 - [ ] report 里的警告已转述给用户
 - [ ] 若走了分轨：把「逐轨分析」表的关键行讲给用户听（证明是按实测处理）
+- [ ] 人声音高修正只应用户明确要求开启；若做了，报告里已核对 vocals 轨音准偏差（前→后）与「只动 vocals 轨」说明，未生效原因已如实转述；没要求时报告中无音高修正记录
 
 ### 若走的是分支 B（多素材整理）
 - [ ] `self-test` 通过，`align` 未解决数为 0，主时间轴由时间戳录音拼接（若有）

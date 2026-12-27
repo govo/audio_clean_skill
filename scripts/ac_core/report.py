@@ -155,6 +155,17 @@ def render_markdown(ctx: dict) -> str:
         amt = getattr(plan, "dereverb_amount", 0.35)
         L.append(f"| 去混响 | 强度 {amt:.2f} · 300Hz 以上 | "
                  f"中高频反射尾巴过厚（T60 实测零点几秒），只削尾音、保留低频直达声 |")
+    if getattr(plan, "pitch_correct", None):
+        pc = plan.pitch_correct
+        pres = ctx.get("pitch") or {}
+        det = (f"仅 vocals 轨 · 档位 {pc.get('preset')} · 修正比例 "
+               f"{float(pc.get('strength', 0)) * 100:.0f}% · 目标 "
+               f"{pc.get('key') or '最近半音'}（{pc.get('scale')}）")
+        if pres.get("applied"):
+            det += (f"；平均音准偏差 {pres.get('mean_abs_cents_before', 0):.1f} → "
+                    f"{pres.get('mean_abs_cents_after', 0):.1f} 音分")
+        L.append(f"| 人声音高修正 | {det} | "
+                 f"用户明确要求修音高；WORLD 声码器只改基频、保留共振峰，乐器轨不动 |")
     if plan.mute_regions:
         seg = ", ".join(f"{a:.2f}–{b:.2f}s" for a, b in plan.mute_regions)
         L.append(f"| 静音（不裁切） | {seg} | 非演奏段，保留时长以便回贴 |")

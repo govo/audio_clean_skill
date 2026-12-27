@@ -45,6 +45,7 @@ class FeedbackIntent:
     mono_bass: bool = False
     expander: float = 0.0    # 下扩展器诉求：>0 启用（收紧尾音/压底噪串音），<0 关闭
     master: float = 0.0      # 母带诉求：>0 启用（glue 混响/空间感），<0 关闭；≥2 中等空间
+    pitch_correct: str = "off"   # 人声音高修正档位：off/gentle/medium/strong（仅用户明确要求）
     unknowns: List[str] = field(default_factory=list)
     # 报告面板的结构化调参（--tune）：不经关键词解析，直接落成 EQ 节点与开关
     extra_eq: List[dict] = field(default_factory=list)
@@ -73,7 +74,8 @@ class FeedbackIntent:
                       "dereverb_amount": round(self.dereverb_amount, 2),
                       "mono_bass": self.mono_bass,
                       "expander": round(self.expander, 2),
-                      "master": round(self.master, 2)},
+                      "master": round(self.master, 2),
+                      "pitch_correct": self.pitch_correct},
             "unknowns": self.unknowns,
         }
         if self.tone:
@@ -324,6 +326,14 @@ _RULES = [
      "master", 1.0, "用户反馈“干/散/没空间感/要母带” → 启用母带（压缩+响度+真峰值）与混音空间（极轻混响 + 立体声宽度）"),
     (r"要.{0,3}(空间|氛围|包围|录音棚|棚感|粘|黏|拢)",
      "master", 1.0, "用户要空间感/包围感 → 混音空间用极轻混响把整首歌拢起来（母带本身不加混响）"),
+
+    # ---- 人声音高修正（只有用户明确要求才触发，默认不做）----
+    (r"跑调|走音|跑音|音不准|音准|唱.{0,3}不准|调.{0,2}(不准|不对)|不在调上|对不上调|"
+     r"音高.{0,4}(不准|修正|校正|调整|修|偏|跑)|修音(?!量|质|响|箱)|"
+     r"修.{0,2}(音准|音高|跑调|走音)|"
+     r"auto.?tune|pitch.?correct|off.?key|out.?of.?tune",
+     "pitch_correct", 1.0,
+     "用户明确要求修正音高/跑调 → 仅对 vocals 人声轨做音高修正（WORLD 声码器，只改基频、保留音色）"),
 ]
 
 # 程度副词 → 强度缩放
@@ -426,6 +436,9 @@ def parse_feedback(text: str) -> FeedbackIntent:
             it.expander = round(max(it.expander, val * scale), 2)
         elif dim == "master":
             it.master = round(max(it.master, val * scale), 2)
+        elif dim == "pitch_correct":
+            it.pitch_correct = ("strong" if scale >= 1.2 else
+                                ("gentle" if scale <= 0.7 else "medium"))
         elif dim.startswith("stem:"):
             name = dim.split(":", 1)[1]
             if name == "__separate__":
@@ -537,6 +550,10 @@ def apply_tune(it: FeedbackIntent, tune: dict) -> FeedbackIntent:
             it.dereverb_amount = min(max(float(amt), 0.05), 0.60)
     if tune.get("mono_bass"):
         it.mono_bass = True
+    if tune.get("pitch_correct") is not None:
+        v = str(tune["pitch_correct"]).strip().lower()
+        it.pitch_correct = v if v in ("off", "gentle", "medium", "strong") else (
+            "off" if v in ("false", "0", "no") else "medium")
     return it
 
 

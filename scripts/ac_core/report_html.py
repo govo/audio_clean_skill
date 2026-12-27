@@ -235,7 +235,7 @@ def _eq_why(diag, node) -> str:
             f"{'收' if node.gain_db < 0 else '补'} {abs(node.gain_db):.1f}dB")
 
 
-def _actions(diag, plan) -> List[dict]:
+def _actions(diag, plan, ctx=None) -> List[dict]:
     """按真实处理顺序把动作展开：每一条都要能回答"做了什么 / 凭什么"。"""
     out: List[dict] = []
 
@@ -324,6 +324,19 @@ def _actions(diag, plan) -> List[dict]:
         seg = "、".join(f"{a:.2f}–{b:.2f}s" for a, b in plan.mute_regions)
         add("结构", "空白段归零", seg,
             "该段既无音乐也无环境声（纯讲话/调试），零填充 + 40ms 淡变，**样本数一个不变**")
+
+    if getattr(plan, "pitch_correct", None):
+        pc = plan.pitch_correct
+        pres = (ctx or {}).get("pitch") or {}
+        detail = (f"仅 vocals 轨 · {pc.get('preset')} 档"
+                  f"（修正 {float(pc.get('strength', 0)) * 100:.0f}% · "
+                  f"平滑 {float(pc.get('smooth_ms', 0)):.0f}ms）")
+        if pres.get("applied"):
+            detail += (f"；平均音准偏差 {pres.get('mean_abs_cents_before', 0):.1f} → "
+                       f"{pres.get('mean_abs_cents_after', 0):.1f} 音分")
+        add("人声", "人声音高修正", detail,
+            "用户明确要求修音高：WORLD 声码器只改基频曲线、保留频谱包络（音色/共振峰），"
+            "样本数不变；乐器轨完全不动")
 
     dyn = getattr(plan, "dynamic_tone", None) or []
     if dyn:
@@ -700,7 +713,7 @@ def _payload(ctx: dict, html_path: str) -> dict:
             "video_text": chk.get("src_video") or "",
         },
         "dims": _dims(diag, plan, ctx),
-        "actions": _actions(diag, plan),
+        "actions": _actions(diag, plan, ctx),
         "rationale": plan.rationale,
         "bands": {"labels": labels, "before": before, "after": afterb},
         "curve": _bus_curve(plan, diag.sample_rate),

@@ -42,6 +42,16 @@ SECTION_LEVEL_PRESETS: Dict[str, Optional[dict]] = {
     "strong": dict(max_boost_db=6.0, max_cut_db=6.0, window_sec=4.0, smooth_sec=8.0),
 }
 
+# 人声音高修正档位（仅用户明确要求时启用）：只改 vocals 轨的基频曲线，保留共振峰/音色。
+# strength = 修正掉音准偏差的比例；smooth_ms = 修正量平滑窗（越大越保留自然颤音/滑音）；
+# hysteresis = 判定换音前的滞回（防在半个半音边界来回跳）。
+VOCAL_PITCH_PRESETS: Dict[str, Optional[dict]] = {
+    "off": None,
+    "gentle": dict(strength=0.55, smooth_ms=90.0, note_smooth_ms=45.0, hysteresis=0.18),
+    "medium": dict(strength=0.85, smooth_ms=35.0, note_smooth_ms=35.0, hysteresis=0.12),
+    "strong": dict(strength=1.00, smooth_ms=10.0, note_smooth_ms=20.0, hysteresis=0.06),
+}
+
 # 人声轨自动电平均衡档位：按乐句电平做慢速增益骑行，只补/压整句电平差，
 # 与 vocal_comp（音节级压缩）叠加使用。target_db 参考 vocals 轨经 gain_db 后的
 # 句级电平（本工程实测活跃中位约 -21 dBFS）；静音低于 gate_db 时增益回 0dB。
@@ -126,6 +136,8 @@ class ProcessPlan:
     vocal_comp: Optional[dict] = None
     # 仅对人声轨施加的乐句级电平均衡（off/gentle/medium/strong 的具体参数，None = 不做）
     vocal_level: Optional[dict] = None
+    # 仅对人声轨施加的音高修正（WORLD 声码器；None = 不做，只有用户明确要求才启用）
+    pitch_correct: Optional[dict] = None
     # 全曲段落电平均衡（消除前小后大；None = 不做）
     section_level: Optional[dict] = None
     # 仅对人声轨施加的分段/字句级增益：[{start_sec, end_sec, gain_db, fade_ms}]
@@ -248,6 +260,7 @@ class ProcessPlan:
             },
             "vocal_comp": self.vocal_comp,
             "vocal_level": self.vocal_level,
+            "vocal_pitch": self.pitch_correct,
             "section_level": self.section_level,
             "vocal_region_boosts": self.vocal_region_boosts,
             "master": {
@@ -415,6 +428,9 @@ def build_plan(d: Diagnosis, profile: str = "band-live-video",
                vocal_comp: str = "off",
                vocal_level: str = "off",
                vocal_level_target_db: Optional[float] = None,
+               pitch_correct: Optional[str] = None,
+               pitch_key: Optional[str] = None,
+               pitch_scale: str = "chromatic",
                section_level: str = "auto",
                vocal_region_boosts: Optional[List[dict]] = None,
                stem_region_boosts: Optional[List[dict]] = None) -> ProcessPlan:
@@ -762,6 +778,57 @@ def build_plan(d: Diagnosis, profile: str = "band-live-video",
             f"目标 {lvl['target_db']:.1f}dBFS、最多提 {lvl['max_boost_db']:+.0f}dB / "
             f"压 {lvl['max_cut_db']:.1f}dB、跟踪 attack {lvl['attack_ms']:.0f}ms / "
             f"release {lvl['release_ms']:.0f}ms（补齐开头偏小的整句电平，静音不抬底噪，乐器轨不动）")
+
+    # 人声音高修正：默认永远关闭，只有用户明确要求（--pitch-correct 或原话提到跑调/音准/修音）
+    # 才启用；只作用 vocals 轨。CLI 显式给值优先于 --feedback。
+    if pitch_correct is not None:
+        _pitch_mode = str(pitch_correct).strip().lower()
+    else:
+        _pitch_mode = str(getattr(feedback, "pitch_correct", "off") or "off").lower()
+    if _pitch_mode in ("on", "auto", "true", "1"):
+        _pitch_mode = "medium"
+    if _pitch_mode and _pitch_mode != "off":
+        preset = VOCAL_PITCH_PRESETS.get(_pitch_mode)
+        if preset is None:
+            p.warnings.append(f"未知音高修正档位 {_pitch_mode!r}，已忽略")
+        else:
+            cfg = dict(preset)
+            cfg["preset"] = _pitch_mode
+            cfg["scale"] = (pitch_scale or "chromatic").lower()
+            cfg["key"] = None
+            cfg["max_shift_semitones"] = 1.0
+            cfg["frame_period_ms"] = 5.0
+            if cfg["scale"] == "chromatic":
+                if pitch_key:
+                    p.warnings.append(
+                        f"指定了 --pitch-key {pitch_key} 但音阶为 chromatic（半音阶），已按半音阶吸附")
+            else:
+                try:
+                    from .pitch import parse_key
+                    pc = parse_key(pitch_key)
+                except ValueError as e:
+                    pc = None
+                    p.warnings.append(f"{e}；音高修正退回半音阶吸附")
+                if pc is None:
+                    if pitch_key:
+                        cfg["scale"] = "chromatic"
+                    else:
+                        p.warnings.append(
+                            "--pitch-scale 选了 major/minor 但没给 --pitch-key（调性根音），"
+                            "已退回半音阶吸附")
+                        cfg["scale"] = "chromatic"
+                else:
+                    cfg["key"] = f"{pitch_key.strip()}"
+            p.pitch_correct = cfg
+            where = (f"{cfg['key']} {cfg['scale']} 音阶" if cfg["key"]
+                     else "最近半音（十二平均律）")
+            p.rationale.append(
+                f"人声音高修正（{_pitch_mode}，WORLD 声码器）：仅 vocals 轨把基频吸附到{where}，"
+                f"修正比例 {cfg['strength'] * 100:.0f}%、平滑窗 {cfg['smooth_ms']:.0f}ms、"
+                "保留共振峰与音色、样本数不变；乐器轨完全不动")
+            p.warnings.append(
+                "音高修正会改变人声基频（用户明确要求才做）：若修后出现机械感/电子味，"
+                "改用 gentle 档或减小修正比例；纯器乐或原唱故意走音/蓝调滑音请勿开启")
 
     # 人声/分轨局部（字句/乐句级）额外增益：用户点名某几个字/某一句还要更响。
     # 人声一律在 6 分轨的 vocals 轨（分轨塌陷由分轨阶段质检拦截并自动回退，不在这里兜底）；

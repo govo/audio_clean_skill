@@ -244,6 +244,8 @@ def _decide_stems(diag, plan, opts, quiet, fb=None) -> tuple:
     """决定是否走分轨：返回 (use_stems: bool, reason: str)。"""
     if opts.stems == "off":
         return False, "用户指定关闭分轨"
+    if getattr(plan, "pitch_correct", None):
+        return True, "要修正人声音高，必须先分轨取出 vocals 人声轨（只改人声，乐器不动）"
     if opts.stems == "force" or plan.force_stems or opts.extract:
         return True, ("用户要求分轨" if opts.stems == "force" else
                       ("用户点名分离声部" if opts.extract else "用户要求「分出层次」"))
@@ -287,6 +289,28 @@ def _log_stem_table(profiles: dict, plan, quiet: bool) -> None:
             extra += f" 降噪{sp.denoise:.2f}"
         _log(f"        {name:<8}{p.rms_db:8.1f}{p.snr_db:7.1f}{p.centroid:8.0f}"
              f"{p.lf_share_db:9.1f}{hum:7.0f}  [{codes}] {act}{extra}", quiet)
+
+
+def _log_pitch_result(res, plan, degraded, quiet: bool) -> None:
+    if not getattr(plan, "pitch_correct", None):
+        return
+    cfg = plan.pitch_correct
+    if not res:
+        msg = "人声音高修正未执行：本次没有拿到人声分轨处理结果"
+        degraded.append(msg)
+        _log(f"      ⚠ {msg}", quiet)
+        return
+    if res.get("applied"):
+        _log(f"      人声音高修正（{cfg.get('preset')}，WORLD）：只动 vocals 轨，"
+             f"修正 {res.get('frames_corrected', 0)} 帧，平均音准偏差 "
+             f"{res.get('mean_abs_cents_before', 0):.1f} → "
+             f"{res.get('mean_abs_cents_after', 0):.1f} 音分"
+             f"（最大移动 {res.get('max_shift_cents', 0):.0f} 音分）", quiet)
+        return
+    reason = res.get("reason") or res.get("error") or "未说明原因"
+    msg = f"人声音高修正未生效（{cfg.get('preset')}）：{reason}"
+    degraded.append(msg)
+    _log(f"      ⚠ {msg}", quiet)
 
 
 def run_one(src: str, args, out_root: str, in_root: str, index: int, total: int) -> dict:
@@ -351,6 +375,9 @@ def run_one(src: str, args, out_root: str, in_root: str, index: int, total: int)
                           vocal_comp=getattr(args, "vocal_comp", "off"),
                           vocal_level=getattr(args, "vocal_level", "off"),
                           vocal_level_target_db=getattr(args, "vocal_level_db", None),
+                          pitch_correct=getattr(args, "pitch_correct", None),
+                          pitch_key=getattr(args, "pitch_key", None),
+                          pitch_scale=getattr(args, "pitch_scale", "chromatic"),
                           section_level=getattr(args, "section_level", "auto"),
                           vocal_region_boosts=_parse_vocal_region_boosts(
                               getattr(args, "vocal_boost_region", None)),
@@ -370,6 +397,8 @@ def run_one(src: str, args, out_root: str, in_root: str, index: int, total: int)
         if plan.dynamic_tone:
             desc.append(f"段落动态 {len(plan.dynamic_tone)} 段（±"
                         f"{max(abs(v) for _a, _b, g in plan.dynamic_tone for v in g):.1f}dB）")
+        if plan.pitch_correct:
+            desc.append(f"人声音高修正 {plan.pitch_correct.get('preset')}（仅 vocals 轨）")
         _log("      方案：" + " / ".join(desc), quiet)
 
         if args.dry_run:
@@ -416,6 +445,10 @@ def run_one(src: str, args, out_root: str, in_root: str, index: int, total: int)
             degraded.append("未安装分轨后端（BS-RoFormer / demucs），已降级为「整体处理（Tier 0）」。"
                             "要启用 6 分轨请运行 scripts/bootstrap.sh")
             _log("      ⚠ 未找到分轨后端 → 降级为整体处理", quiet)
+        if plan.pitch_correct and not use_stems:
+            msg = "人声音高修正未执行：需要先分轨取出 vocals 人声轨，本次未走分轨"
+            degraded.append(msg)
+            _log(f"      ⚠ {msg}", quiet)
         if use_stems:
             _log(f"      分轨：{why}", quiet)
         mode = "6 分轨逐轨处理 + 重混" if use_stems else "整体处理（Tier 0）"
@@ -497,6 +530,9 @@ def run_one(src: str, args, out_root: str, in_root: str, index: int, total: int)
                                   vocal_comp=getattr(args, "vocal_comp", "off"),
                                   vocal_level=getattr(args, "vocal_level", "off"),
                                   vocal_level_target_db=getattr(args, "vocal_level_db", None),
+                                  pitch_correct=getattr(args, "pitch_correct", None),
+                                  pitch_key=getattr(args, "pitch_key", None),
+                                  pitch_scale=getattr(args, "pitch_scale", "chromatic"),
                                   section_level=getattr(args, "section_level", "auto"),
                                   vocal_region_boosts=_parse_vocal_region_boosts(
                                       getattr(args, "vocal_boost_region", None)),
@@ -517,8 +553,11 @@ def run_one(src: str, args, out_root: str, in_root: str, index: int, total: int)
 
                 info = pipeline.render_stems(stems, diag, plan, raw,
                                              stems_weight=args.stems_weight,
-                                             profiles=profiles)
+                                             profiles=profiles,
+                                             work_dir=tmp,
+                                             log=(lambda m: _log(m, quiet)))
                 raw_sr = info.get("raw_sample_rate")
+                _log_pitch_result(info.get("pitch"), plan, degraded, quiet)
                 _log(f"      逐轨处理+重混：{info['seconds']}s", quiet)
             else:
                 mode = "整体处理（Tier 0）"
@@ -591,7 +630,8 @@ def run_one(src: str, args, out_root: str, in_root: str, index: int, total: int)
                     if use_stems and stems:
                         info = pipeline.render_stems(stems, diag, plan, raw,
                                                      stems_weight=args.stems_weight,
-                                                     profiles=profiles)
+                                                     profiles=profiles,
+                                                     work_dir=tmp)
                         raw_sr = info.get("raw_sample_rate")
                     else:
                         info = pipeline.render_tier0(src, diag, plan, raw)
@@ -700,6 +740,7 @@ def run_one(src: str, args, out_root: str, in_root: str, index: int, total: int)
                 "tail_is_speech": tail_speech,
             },
             "sections": sec_obj.as_dict() if sec_obj else None,
+            "pitch": info.get("pitch") if use_stems else None,
             "stem_model": args.model if use_stems else None,
             "stem_weight": args.stems_weight if use_stems else None,
             "destination": getattr(args, "destination", None),
@@ -710,7 +751,7 @@ def run_one(src: str, args, out_root: str, in_root: str, index: int, total: int)
             "audio_only": audio_only,
             "degraded": degraded,
             "elapsed_sec": round(time.time() - t_start, 2),
-            "version": "1.1.0",
+            "version": "1.2.0",
             "cli": {
                 "profile": args.profile,
                 "destination": getattr(args, "destination", None),
@@ -719,6 +760,9 @@ def run_one(src: str, args, out_root: str, in_root: str, index: int, total: int)
                 "vocal_reverb": getattr(args, "vocal_reverb", 0.0),
                 "vocal_comp": getattr(args, "vocal_comp", "off"),
                 "vocal_level": getattr(args, "vocal_level", "off"),
+                "pitch_correct": getattr(args, "pitch_correct", None),
+                "pitch_key": getattr(args, "pitch_key", None),
+                "pitch_scale": getattr(args, "pitch_scale", "chromatic"),
                 "vocal_boost_region": list(getattr(args, "vocal_boost_region", []) or []),
                 "stem_boost_region": list(getattr(args, "stem_boost_region", []) or []),
                 "audio_only": audio_only,
@@ -1168,7 +1212,8 @@ def cmd_feedback_help(args) -> int:
     for s in ["太闷了，人声听不清", "低频轰得很", "后面有点刺耳、齿音重",
               "底噪/嘶声很明显", "前面有人在说话，帮我静音掉", "鼓太弱了，不实",
               "声音太散、没层次", "有点混响、发空", "太响了，有破音", "要更通透一点",
-              "稍微去掉一点点嗡嗡声就行", "结尾有人在说话，音乐别动"]:
+              "稍微去掉一点点嗡嗡声就行", "结尾有人在说话，音乐别动",
+              "人声有点跑调，帮我修一下音高", "主唱音准不太稳，修一下（强一点）"]:
         print(f"  · {s}")
     print("\n引擎会原样记下你的话，再翻译成处理动作；不会要求你填频率或参数。")
     return 0
@@ -1288,6 +1333,18 @@ def build_parser() -> argparse.ArgumentParser:
                         "该段 +8dB（30–200Hz 等其它时段不动）；用于人声被分到 other 轨的开头句")
     r.add_argument("--vocal-reverb", type=float, default=0.0,
                    help="人声轨单独混响湿声 dB（如 -14，0 表示不加；只作用于 vocals 轨）")
+    r.add_argument("--pitch-correct", default=None,
+                   choices=["off", "gentle", "medium", "strong"],
+                   help="人声（vocals 轨）音高修正：默认不做，**只有用户明确要求修音高时才用**。"
+                        "off 关闭 / gentle 轻微（多保留自然颤音）/ medium 标准 / strong 强修正；"
+                        "用 WORLD 声码器只改基频、保留音色共振峰，乐器轨不动；需分轨")
+    r.add_argument("--pitch-key", default=None,
+                   help="音高修正的目标调性根音（如 C、F#、Bb；配合 --pitch-scale major/minor 使用；"
+                        "不填则吸附到最近半音）")
+    r.add_argument("--pitch-scale", default="chromatic",
+                   choices=["chromatic", "major", "minor"],
+                   help="音高修正的目标音阶：chromatic 半音阶（默认）/ major 大调 / minor 小调"
+                        "（需同时给 --pitch-key，如 --pitch-key C --pitch-scale major）")
     r.add_argument("--audio-only", action="store_true",
                    help="只输出清理后的 WAV 音频（视频素材默认已开启，可省略；纯音频无此步骤）")
     r.add_argument("--mux-video", action="store_true",
