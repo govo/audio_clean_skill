@@ -437,7 +437,10 @@ def cmd_build(args) -> None:
     src = Path(args.input).resolve()
     if not src.exists():
         raise SystemExit(f"找不到输入：{src}")
-    work = Path(args.work).resolve() if args.work else src.parent / "_lyrics_work"
+    # 临时文件默认建在视频所在目录下、按素材名独立成目录；
+    # 指定 --work 时也在其下按素材名建子目录，绝不平铺在工作根里。
+    root = Path(args.work).resolve() if args.work else src.parent
+    work = root / (src.stem + "_lyrics_work")
     work.mkdir(parents=True, exist_ok=True)
     out_dir = Path(args.out_dir).resolve() if args.out_dir else src.parent
     stem = args.stem or (src.stem + "_歌词")
@@ -563,7 +566,7 @@ def build_parser() -> argparse.ArgumentParser:
     b.add_argument("--asr-extra", action="append", default=[],
                    help="额外合并一份识别结果 JSON（可多次传，用于粤语/口音交叉校对）")
     b.add_argument("--offset", type=float, default=0.0, help="整体时间偏移（秒）")
-    b.add_argument("--work", help="临时目录（默认建在输入文件所在目录）")
+    b.add_argument("--work", help="临时文件根目录（默认输入文件所在目录；指定时也按素材名在其下建 <视频名>_lyrics_work/，不平铺）")
     b.add_argument("--out-dir", help="输出目录（默认输入文件所在目录）")
     b.add_argument("--stem", help="输出文件名前缀（默认 <视频名>_歌词）")
     b.add_argument("--ass", action="store_true", help="额外输出 .ass 字幕")

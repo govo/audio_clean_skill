@@ -618,6 +618,7 @@ def finalize(src: str, raw_path: str, out_path: str, diag: Diagnosis,
              extra_gain_db: float = 0.0,
              spec: Optional["master.MasterSpec"] = None,
              premaster_path: Optional[str] = None,
+             work_dir: Optional[str] = None,
              log=None) -> dict:
     """渲染裸流 → 定稿文件 → 母带（落在交付文件上）→ 速度校验。
 
@@ -639,7 +640,12 @@ def finalize(src: str, raw_path: str, out_path: str, diag: Diagnosis,
 
     tmpdir = None
     if premaster_path is None:
-        tmpdir = tempfile.mkdtemp(prefix="audioclean_pm_")
+        # 临时定稿也必须落在素材所在盘、按素材建的目录里，不落系统 /tmp、不平铺
+        base = os.path.splitext(os.path.basename(src))[0]
+        parent = work_dir or os.path.join(os.path.dirname(os.path.abspath(out_path)),
+                                          base + "_work")
+        os.makedirs(parent, exist_ok=True)
+        tmpdir = tempfile.mkdtemp(prefix="pm_", dir=parent)
         premaster_path = os.path.join(tmpdir, "premaster.wav")
     try:
         write_premaster(raw_path, premaster_path, fs_in, ch_in)

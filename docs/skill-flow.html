@@ -268,7 +268,7 @@ footer{margin-top:46px;padding-top:18px;border-top:1px solid var(--line);color:v
           <div class="st-h">第 3 步 · 正式处理</div>
           <div class="st-b">
             <div class="cmd"><pre><code>python3 scripts/audioclean.py run "&lt;文件或目录&gt;" --feedback "&lt;用户原话&gt;"</code></pre><button class="copy">复制</button></div>
-            <p>结果、分轨、清理定稿、中间文件<b>默认全部落在源文件所在目录</b>（<code>--out</code> 可改）。目录输入递归处理，保持相对结构，单文件失败不中断整批。</p>
+            <p>结果、分轨、清理定稿、临时文件<b>默认全部落在源文件所在目录</b>（<code>--out</code> 可改）。临时文件按素材独立建 <code>&lt;源名&gt;_work/</code> 子目录，<b>绝不平铺</b>；指定 <code>--out</code> / <code>--work</code> 时同样按素材名在其下建对应目录。目录输入递归处理，保持相对结构，单文件失败不中断整批。</p>
 
             <h4>处理链的固定顺序（不可颠倒）</h4>
             <div class="chain">
@@ -405,7 +405,7 @@ python3 scripts/audioclean.py mux 素材.mp4 &lt;确认的_clean.wav&gt;   # 第
         <ol class="steps">
           <li class="step"><span class="dot">B0</span>
             <div class="st-h">交底 + 落盘位置</div>
-            <div class="st-b">一句话说清：做什么、产物类型（按歌分组的素材目录）、会动哪些文件。<b>临时目录与输出必须建在原素材所在目录</b>（常是外接硬盘），不占系统盘。</div>
+            <div class="st-b">一句话说清：做什么、产物类型（按歌分组的素材目录）、会动哪些文件。<b>临时目录与输出必须建在原素材所在目录</b>（常是外接硬盘），不占系统盘；临时文件按素材独立建子目录，指定 <code>--work</code> 时也一样，不平铺。</div>
           </li>
           <li class="step"><span class="dot">B1</span>
             <div class="st-h">波峰对齐（核心）</div>
@@ -622,7 +622,7 @@ python3 scripts/video_lyrics.py build &lt;视频&gt; --lang zh --out-dir "&lt;�
   <!-- ============ 产物 ============ -->
   <section id="artifacts">
     <h3 class="sec"><span class="no">4</span>产物与落盘契约</h3>
-    <p class="sec-desc">默认全部落在<b>源文件所在目录</b>（<code>--out</code> 可改；指定后分轨与中间文件一起跟过去）。<b>一律保留，除非用户明确要求清理。</b></p>
+    <p class="sec-desc">默认全部落在<b>源文件所在目录</b>（<code>--out</code> 可改；指定后分轨与临时文件一起跟过去）。<b>临时文件必须按素材独立建目录（<code>&lt;源名&gt;_work/</code>），不平铺</b>；指定 <code>--out</code> / <code>--work</code> 时也在指定目录下按素材名建对应子目录。<b>一律保留，除非用户明确要求清理。</b></p>
 
     <div class="grid g2">
       <div class="card">
@@ -635,7 +635,7 @@ python3 scripts/video_lyrics.py build &lt;视频&gt; --lang zh --out-dir "&lt;�
 ├─ &lt;原名&gt;_stems/               分轨 ★全程产物，默认复用
 │   ├─ vocals.wav … piano.wav
 │   └─ stems.json              清单（源/模型/时长/各轨路径）
-├─ &lt;原名&gt;_work/                中间文件（渲染裸流）默认保留
+├─ &lt;原名&gt;_work/                临时/中间文件（按素材独立目录，不平铺）默认保留
 └─ &lt;原名&gt;_clean.report.{html,json,md}</div>
       </div>
       <div class="card">

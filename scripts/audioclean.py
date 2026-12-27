@@ -19,7 +19,9 @@
   * 分轨产物落盘到 `<结果根>/<源名>_stems/`（含 stems.json 清单），是全程产物：
     换权重、重跑母带、做声明合成都直接复用，默认不重跑分轨（`--re-separate` 强制重分）。
   * 清理定稿 `<源名>_premaster.wav`、母带成品、报告一律保留——用户要听最终结果。
-  * 中间文件 `<源名>_work/` 默认也保留，只有 `--clean-temp` 或 `clean` 子命令才清理。
+  * 临时/中间文件默认建在**素材所在目录**下的 `<源名>_work/`；即使指定
+    `--out` / `--work`，也在指定目录下按素材名（及相对结构）再建 `<源名>_work/`，
+    绝不把临时文件平铺在目录里。默认保留，只有 `--clean-temp` 或 `clean` 子命令才清理。
 
 视频两阶段（硬规则）
 --------------------
@@ -102,7 +104,9 @@ def _stage_sidecar(out_path: str) -> str:
 # 2) 分轨产物是全程都要用的重要文件：默认落盘到 <结果根>/<源名>_stems/，
 #    并写 stems.json 清单；后续阶段（重跑母带、换分轨权重、声明合成）一律复用它。
 # 3) 清理定稿 <源名>_premaster.wav、母带成品、报告一律保留——用户要听最终结果。
-# 4) 中间文件（<源名>_work/ 里的裸流）默认也保留，只有用户明确要求才清理：
+# 4) 临时文件（<源名>_work/ 里的裸流、未达标 .rejected 等）默认建在素材所在目录下，
+#    指定 --out / --work 时也在指定目录下按素材名另建子目录，绝不平铺；
+#    默认保留，只有用户明确要求才清理：
 #    运行中加 --clean-temp，或事后用 `audioclean.py clean <路径> --yes`。
 
 STEM_MANIFEST = "stems.json"
@@ -122,6 +126,17 @@ def _stems_root(src: str, args, out_root: str, in_root: str) -> str:
     """分轨产物目录。默认跟着结果走（--out 指定则在其下），--stems-dir 可单独指定。"""
     root = getattr(args, "stems_dir", None) or out_root
     return _out_path(src, root, in_root, "", suffix=STEMS_SUFFIX)
+
+
+def _work_dir_for(src: str, args, out_root: str, in_root: str) -> str:
+    """单个素材的临时文件目录（硬规则）。
+
+    默认落在素材所在目录下的 `<源名>_work/`；即使指定 --out 或 --work，
+    也在指定目录下按素材名（以及输入目录的相对结构）再建 `<源名>_work/`，
+    所有中间文件都进这个目录，绝不把临时文件平铺在结果根或工作根里。
+    """
+    root = getattr(args, "work", None) or out_root
+    return _out_path(src, root, in_root, "", suffix=WORK_SUFFIX)
 
 
 def _dir_size(path: str) -> str:
@@ -390,12 +405,10 @@ def run_one(src: str, args, out_root: str, in_root: str, index: int, total: int)
             _log(f"      分轨：{why}", quiet)
         mode = "6 分轨逐轨处理 + 重混" if use_stems else "整体处理（Tier 0）"
 
-        # 中间文件目录：跟着结果走（--out 指定则在其下，否则源文件所在目录），
+        # 临时文件目录：默认建在素材所在目录下、按素材名独立成目录；
+        # 指定 --out / --work 时同样按素材名（及相对目录结构）在其下建独立目录，不平铺。
         # 跑完**保留**。只有用户明确要求（--clean-temp 或事后 `audioclean.py clean`）才清理。
-        work_dir = getattr(args, "work", None)
-        if work_dir:
-            os.makedirs(work_dir, exist_ok=True)
-        tmp = _out_path(src, work_dir or out_root, in_root, "", suffix=WORK_SUFFIX)
+        tmp = _work_dir_for(src, args, out_root, in_root)
         os.makedirs(tmp, exist_ok=True)
         raw = os.path.join(tmp, "audio.f32")
         stems = {}
@@ -517,6 +530,7 @@ def run_one(src: str, args, out_root: str, in_root: str, index: int, total: int)
                     audio_codec=args.audio_codec,
                     audio_bitrate=args.audio_bitrate,
                     spec=spec, premaster_path=premaster_path,
+                    work_dir=tmp,
                     log=(lambda m: _log("      " + m, quiet)))
                 _log(f"      母带：{master_res['lufs']:.1f} LUFS · "
                      f"{master_res['true_peak_dbfs']:.1f} dBTP · "
@@ -649,7 +663,8 @@ def run_one(src: str, args, out_root: str, in_root: str, index: int, total: int)
         # 响度偏差 > 0.6 LU 或真峰值超限，一律视为未达标：产物改名 .rejected，
         # 定稿文件保留，用户可以用 `audioclean.py master <定稿>` 重做母带。
         if master_res is not None and not master_res.get("ok"):
-            rejected = out_path + ".rejected"
+            os.makedirs(tmp, exist_ok=True)
+            rejected = os.path.join(tmp, os.path.basename(out_path) + ".rejected")
             try:
                 os.replace(out_path, rejected)
             except OSError:
@@ -776,7 +791,10 @@ def run_master_only(src: str, args, out_root: str, index: int, total: int) -> di
             pass
 
         if not res.get("ok"):
-            rejected = out + ".rejected"
+            rejected_dir = os.path.join(os.path.dirname(os.path.abspath(out)),
+                                        base + WORK_SUFFIX)
+            os.makedirs(rejected_dir, exist_ok=True)
+            rejected = os.path.join(rejected_dir, os.path.basename(out) + ".rejected")
             try:
                 os.replace(out, rejected)
             except OSError:
@@ -1154,7 +1172,7 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--mux-video", action="store_true",
                    help="（已停用，保留兼容）视频默认先出 WAV 供试听，"
                         "确认后改用 `mux` 子命令贴回画面")
-    r.add_argument("--work", help="中间文件根目录（默认源文件所在目录下的 <源名>_work/）")
+    r.add_argument("--work", help="临时文件根目录（默认素材所在目录；指定时也按素材名在其下建 <源名>_work/，不平铺）")
     r.add_argument("--dry-run", action="store_true", help="只出方案，不处理")
     r.add_argument("--force", action="store_true", help="覆盖已存在的输出")
     r.add_argument("--keep-temp", action="store_true",

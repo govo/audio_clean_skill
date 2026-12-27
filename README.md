@@ -59,9 +59,12 @@ open 现场_clean.report.html
 现场_clean.wav            # 母带后的成品
 现场_premaster.wav        # 清理定稿（改母带时直接用它，不必重跑分轨与清理）
 现场_stems/               # 分轨产物（<声部>.wav + stems.json）—— 全程产物，默认复用不重分
-现场_work/                # 中间文件
+现场_work/                # 临时/中间文件（按素材独立成目录，绝不平铺）
 现场_clean.report.html    # 主报告
 ```
+
+临时文件默认建在素材所在目录下的 `<源名>_work/`；指定 `--out` / `--work` 时，
+也在指定目录下按素材名另建 `<源名>_work/`（保留输入目录相对结构），不会把中间文件平铺到指定目录。
 
 ```bash
 python3 scripts/audioclean.py clean <目录>            # 只列清单（预演）

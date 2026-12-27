@@ -70,8 +70,13 @@ def write_wav(path: Path, x: np.ndarray, rate: int) -> None:
 
 
 def probe_wav(path: Path, sr: int = 48000, work: Path | None = None) -> tuple[np.ndarray, int]:
-    """ffmpeg 解码任意音视频为 float32 立体声，不依赖 soundfile。"""
-    tmp = (work or path.parent) / f"_decoded_{path.stem}.wav"
+    """ffmpeg 解码任意音视频为 float32 立体声，不依赖 soundfile。
+
+    临时解码文件按素材单独建 `<源名>_work/` 目录；指定 work 时也在其下按素材建目录，不平铺。
+    """
+    tmp_dir = (work or path.parent) / f"{path.stem}_work"
+    tmp_dir.mkdir(parents=True, exist_ok=True)
+    tmp = tmp_dir / f"_decoded_{path.stem}.wav"
     sh(["ffmpeg", "-v", "error", "-y", "-i", str(path), "-vn",
         "-ar", str(sr), "-ac", "2", "-c:a", "pcm_f32le", str(tmp)])
     x, rate = read_wav(tmp)
@@ -316,7 +321,9 @@ def _loudnorm_two_pass(src: Path, dst: Path, target: float, tp: float, lra: floa
 
 def soften_vocals(x: np.ndarray, sr: int, amount: float, work: Path) -> np.ndarray:
     """柔化人声：削硬朗临场(3.2k)与齿音(7.5k)，轻增 220Hz 暖度；不改变时长。"""
-    src, dst = work / "_vocals_in.wav", work / "_vocals_soft.wav"
+    tmp = work / "vocals_work"
+    tmp.mkdir(parents=True, exist_ok=True)
+    src, dst = tmp / "_vocals_in.wav", tmp / "_vocals_soft.wav"
     write_wav(src, x, sr)
     filt = ",".join([
         f"equalizer=f=220:t=o:w=1.0:g={0.8 * amount:.2f}",
@@ -367,7 +374,12 @@ def cmd_master(args) -> None:
     if acc is None:
         raise SystemExit("没有可合成的分轨，请先运行 stems / select")
 
-    raw = work / "_hybrid_raw.wav"
+    out = Path(args.out) if args.out else work / "master.wav"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    tmp = work / (out.stem + "_work")
+    tmp.mkdir(parents=True, exist_ok=True)
+
+    raw = tmp / "_hybrid_raw.wav"
     write_wav(raw, acc, sr)
 
     # ---- 修复 + 混音空间（都不属于母带）----
@@ -379,12 +391,9 @@ def cmd_master(args) -> None:
         w = 1.0 + args.width
         a, b = 0.5 * (1 + w), 0.5 * (1 - w)
         filt.append(f"pan=stereo|FL={a:.4f}*FL+{b:.4f}*FR|FR={b:.4f}*FL+{a:.4f}*FR")
-    pre = work / "_hybrid_pre.wav"
+    pre = tmp / "_hybrid_pre.wav"
     sh(["ffmpeg", "-v", "error", "-y", "-i", str(raw), "-af", ",".join(filt),
         "-ar", "48000", "-ac", "2", "-c:a", "pcm_f32le", str(pre)])
-
-    out = Path(args.out) if args.out else work / "master.wav"
-    out.parent.mkdir(parents=True, exist_ok=True)
 
     # ---- 母带：与主线 A 同一套实现与口径 ----
     spec = ac_master.MasterSpec(
@@ -431,7 +440,7 @@ def cmd_master(args) -> None:
             src_file = next((f for f in work.glob("*.wav") if f.name == best_single), None)
         if src_file is None:
             raise RuntimeError(f"找不到最佳单源文件 {best_single}")
-        single_pre = work / "_single_pre.wav"
+        single_pre = tmp / "_single_pre.wav"
         sh(["ffmpeg", "-v", "error", "-y", "-i", str(src_file), "-vn",
             "-af", ",".join(filt), "-ar", "48000", "-ac", "2",
             "-c:a", "pcm_f32le", str(single_pre)])
@@ -447,7 +456,7 @@ def cmd_master(args) -> None:
     (work / "master_report.json").write_text(json.dumps(report, ensure_ascii=False, indent=2))
 
     if not mres.get("ok"):
-        rejected = Path(str(out) + ".rejected")
+        rejected = tmp / (out.name + ".rejected")
         try:
             out.replace(rejected)
         except OSError:

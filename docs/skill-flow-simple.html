@@ -292,7 +292,7 @@ footer{margin-top:38px;color:var(--ink3);font-size:12.5px;border-top:1px solid v
       <li><b>右侧调参面板：</b>拖滑杆 → 曲线/听感/精确参数同步 → 一键生成下一步命令与提示词</li>
       <li><b>双通道调参：</b><code>--feedback</code> 口语近似，<code>--tune</code> 精确 dB/开关且优先</li>
       <li><b>三种报告：</b>HTML（可看可听可调）、MD（贴聊天）、JSON（机器读）</li>
-      <li><b>批量与落盘：</b>目录递归处理，单个失败不中断；结果/分轨/定稿/中间文件默认都在源素材所在盘</li>
+      <li><b>批量与落盘：</b>目录递归处理，单个失败不中断；结果/分轨/定稿/临时文件默认都在源素材所在盘，临时文件按素材独立建 <code>&lt;源名&gt;_work/</code> 子目录，指定目录时同样按素材建目录，不平铺</li>
       <li><b>产物保留与清理：</b>默认全部保留；<code>clean</code> 先列清单，<code>--yes</code> 才移入系统废纸篓</li>
       <li><b>环境安装：</b><code>bootstrap</code> 装分轨环境，<code>--extra</code> 装额外模型</li>
     </ul>

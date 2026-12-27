@@ -135,7 +135,8 @@ def pair_offset(env_a, env_b, win_s=20.0, step_s=10.0):
 
 def probe_wav(path, work):
     """抽 16k 单声道 wav 仅供读波峰；不是成品音频。"""
-    out = work / "_probe" / (path.stem + "_" + path.suffix.lower().lstrip(".") + ".wav")
+    # 按素材独立建临时目录，指定 --work 时也不把各素材的探针文件平铺在共享工作根里
+    out = work / (path.stem + "_work") / "_probe" / (path.stem + "_" + path.suffix.lower().lstrip(".") + ".wav")
     out.parent.mkdir(parents=True, exist_ok=True)
     if not out.exists():
         subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(path),
