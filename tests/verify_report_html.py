@@ -172,7 +172,8 @@ def test_d_html():
     ph = set(re.findall(r"\{\{[A-Z_]+\}\}", tpl))
     need = {"{{TITLE}}", "{{NAME}}", "{{INPUT}}", "{{PILLS}}", "{{PLAYER}}", "{{MODE}}",
             "{{ELAPSED}}", "{{VERDICT}}", "{{CONTEXT}}", "{{DONE}}", "{{TOTAL}}", "{{DIMS}}",
-            "{{ACTIONS}}", "{{NRA}}", "{{RATIONALE}}", "{{RISK}}", "{{ISSUES}}", "{{DATA_JSON}}"}
+            "{{ACTIONS}}", "{{NRA}}", "{{RATIONALE}}", "{{RISK}}", "{{ISSUES}}", "{{DATA_JSON}}",
+            "{{SKILL_REPO}}", "{{QR_DATA_URI}}", "{{QR_DISPLAY}}"}
     check(ph == need, f"模板占位符 {len(ph)} 个，与渲染器一一对应",
           f"缺失 {need - ph} / 多余 {ph - need}")
 
@@ -189,14 +190,17 @@ def test_d_html():
     print(f"  · 用最新报告重建：{os.path.relpath(cands[-1], ROOT)}")
     html = open(out, encoding="utf-8").read()
     check("{{" not in html, "渲染结果无残留占位符")
-    check(not re.search(r"https?://", html), "无外链 / 无 CDN（file:// 可直开）")
+    # 允许出现的唯一 http(s)：分享图底部要展示的 Skill 仓库链接（纯文本，不加载资源）
+    ext = [u for u in re.findall(r"https?://[^\s\"'<>)]+", html)
+           if u.rstrip("/") != report_html.SKILL_REPO.rstrip("/")]
+    check(not ext, "无外链 / 无 CDN（file:// 可直开）", f"外链：{ext[:3]}")
     for dom in ("eqfig", "preview", "bands", "timeline", "stemcards", "secstrip", "secheat",
                 "knobs", "say", "tunebox", "cmdbox", "genbtn", "prompt"):
         check(f'id="{dom}"' in html, f"DOM 节点 #{dom} 存在")
     ids = re.findall(r'id="([A-Za-z0-9_-]+)"', html)
     dup = {i for i in ids if ids.count(i) > 1}
     check(not dup, "无重复 id（重复会导致 JS 写错元素）", f"重复：{dup}")
-    m = re.search(r"const D = (\{.*?\});\n/\* ===== 工具", html, re.S)
+    m = re.search(r"const D = (\{.*?\});\nconst SKILL_REPO", html, re.S)
     check(bool(m), "内嵌数据可定位")
     if m:
         d = json.loads(m.group(1))

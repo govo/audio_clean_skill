@@ -976,13 +976,21 @@ function download(name,text){
    段落动态处理 / 局限。保留总线 EQ 与段落动态图表，省略过细频段标注；
    不输出本地路径、录制背景自述与反馈原文。
    底部放 Skill 仓库链接，右下角放 Skill 二维码。
+   排版：白底扁平风格，不使用卡片容器、阴影与描边框，靠留白、字重与
+   细分隔线区分层级。
    ========================================================================== */
-const IW=720, IP=22, IGAP=14, IFOOT=130;
+const IW=720, IP=28, ISEC=48, IBOT=20, IFOOT=132;
 const IFONT='-apple-system,BlinkMacSystemFont,"PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif';
-const IC={bg:'#f5f6f8',card:'#ffffff',card2:'#fafbfc',line:'#e4e7ec',fg:'#16181d',
-  mute:'#6b7280',dim:'#9aa2ae',acc:'#2f6fed',acc2:'#e9f0ff',ok:'#0f766e',okbg:'#e7f5f2',
-  warn:'#b45309',warnbg:'#fdf4e5',bad:'#b42318',badbg:'#fdeceb',violet:'#6d4aff',violetbg:'#f2eeff'};
+const IC={bg:'#ffffff',fg:'#111827',mute:'#5b6678',dim:'#98a2b3',hair:'#e8ecf2',
+  grid:'#eef2f7',zero:'#d3dbe7',track:'#eef2f7',acc:'#2f63e8',ok:'#0e7c6b',
+  warn:'#b25e09',bad:'#b42318',violet:'#6d4aff',accsoft:'#eaf1ff',oksoft:'#e7f5f2',
+  badsoft:'#fdeceb',warnsoft:'#fdf3e7'};
+const iRgba=(hex,a)=>{
+  const n=parseInt(hex.slice(1),16);
+  return `rgba(${(n>>16)&255},${(n>>8)&255},${n&255},${a})`;
+};
 const iFont=(g,size,weight=400)=>{g.font=`${weight} ${size}px ${IFONT}`;};
+const iMinus=s=>String(s).replace(/(^|[^A-Za-z0-9])-(?=\d)/g,'$1−');
 let qrReady=null;
 function loadQr(){
   if(qrReady) return qrReady;
@@ -999,22 +1007,33 @@ function iCanvas(h){
   g.fillStyle=IC.bg;g.fillRect(0,0,IW,h);
   return {c,g};
 }
-function iBox(g,x,y,w,h,r,fill,stroke){
-  g.beginPath();g.roundRect(x,y,w,h,r);
+/* 只用于画纯色条/块，不带描边与阴影 */
+function iBox(g,x,y,w,h,r,fill){
+  g.save();g.beginPath();g.roundRect(x,y,w,h,r);
   if(fill){g.fillStyle=fill;g.fill();}
-  if(stroke){g.strokeStyle=stroke;g.lineWidth=1;g.stroke();}
+  g.restore();
 }
 function iLine(g,x1,y1,x2,y2,color,width=1,dash){
   g.save();g.beginPath();if(dash)g.setLineDash(dash);
-  g.strokeStyle=color;g.lineWidth=width;g.moveTo(x1,y1);g.lineTo(x2,y2);g.stroke();g.restore();
+  g.strokeStyle=color;g.lineWidth=width;g.lineCap='round';g.moveTo(x1,y1);g.lineTo(x2,y2);g.stroke();g.restore();
 }
 function iTxt(g,s,x,y,size=13,color=IC.fg,weight=400,align='left'){
   iFont(g,size,weight);g.fillStyle=color;g.textAlign=align;g.textBaseline='alphabetic';
-  g.fillText(String(s==null?'':s),x,y);g.textAlign='left';
+  g.fillText(iMinus(s==null?'':s),x,y);g.textAlign='left';
+}
+function iWrapLines(g,s,w,size,maxLines){
+  iFont(g,size,400);
+  const txt=iMinus(String(s==null?'':s).replace(/\s+/g,' '));
+  let line='', n=1;
+  for(const ch of txt){
+    if(g.measureText(line+ch).width>w&&line){n++;line=ch;if(n>=maxLines)break;}
+    else line+=ch;
+  }
+  return Math.min(n,maxLines);
 }
 function iWrap(g,s,x,y,w,size,color,lineH,maxLines){
   iFont(g,size,400);g.fillStyle=color;g.textAlign='left';g.textBaseline='alphabetic';
-  const txt=String(s==null?'':s).replace(/\s+/g,' ');
+  const txt=iMinus(String(s==null?'':s).replace(/\s+/g,' '));
   let line='', n=0;
   for(const ch of txt){
     if(g.measureText(line+ch).width>w&&line){
@@ -1031,38 +1050,39 @@ function iWrap(g,s,x,y,w,size,color,lineH,maxLines){
   if(line){g.fillText(line,x,y+n*lineH);n++;}
   return y+n*lineH;
 }
+function iFit(g,s,size,weight,maxW){
+  iFont(g,size,weight);
+  let t=iMinus(String(s==null?'':s));
+  if(g.measureText(t).width<=maxW)return t;
+  while(t.length>1&&g.measureText(t+'…').width>maxW)t=t.slice(0,-1);
+  return t+'…';
+}
 function iHead(g){
   const grad=g.createLinearGradient(0,0,IW,0);
-  grad.addColorStop(0,IC.acc);grad.addColorStop(1,IC.violet);
-  g.fillStyle=grad;g.fillRect(0,0,IW,8);
-  iBox(g,IP,26,36,36,10,IC.acc2,null);
-  iTxt(g,'♪',IP+18,51,22,IC.acc,700,'center');
-  iTxt(g,'音频清理 · 处理结论',IP+48,51,25,IC.fg,700);
-  iTxt(g,'匿名单页长图 · 每项处理均来自客观实测',IP,84,11.5,IC.mute);
-  return 98;
+  grad.addColorStop(0,'#4f8bff');grad.addColorStop(0.55,IC.acc);grad.addColorStop(1,IC.violet);
+  g.fillStyle=grad;g.fillRect(0,0,IW,4);
+  iTxt(g,'音频清理 · 处理结论',IP,52,26,IC.fg,700);
+  iTxt(g,'匿名单页长图 · 每项处理均来自客观实测',IP,74,11.5,IC.mute,500);
+  return 96;
 }
-function iPanel(g,x,y,w,h,num,title,sub,tone){
+/* 段落标题：一条细分隔线 + 编号 + 标题，不加任何底色块 */
+function iSec(g,y,num,title,sub,tone){
   const col=tone==='violet'?IC.violet:(tone==='ok'?IC.ok:(tone==='warn'?IC.warn:IC.acc));
-  const bg=tone==='violet'?IC.violetbg:(tone==='ok'?IC.okbg:(tone==='warn'?IC.warnbg:IC.acc2));
-  iBox(g,x,y,w,h,14,IC.card,IC.line);
-  g.fillStyle=col;g.fillRect(x,y+16,4,h-32);
-  iBox(g,x+16,y+15,30,24,7,bg,null);
-  iTxt(g,num,x+31,y+32,12,col,700,'center');
-  iTxt(g,title,x+56,y+34,16,IC.fg,700);
-  if(sub)iTxt(g,sub,x+w-16,y+33,10.5,IC.mute,400,'right');
-  iLine(g,x+16,y+50,x+w-16,y+50,IC.line,1);
-  return y+58;
+  iLine(g,IP,y,IW-IP,y,IC.hair,1);
+  iTxt(g,num,IP,y+30,11.5,col,700);
+  iTxt(g,title,IP+24,y+30,16.5,IC.fg,700);
+  if(sub)iTxt(g,sub,IW-IP,y+30,11,IC.dim,500,'right');
+  return y+ISEC;
 }
 function iFoot(g,h,qr){
   const y=h-IFOOT;
-  iLine(g,IP,y,IW-IP,y,IC.line,1);
-  iTxt(g,'Skill 仓库',IP,y+30,11.5,IC.mute,600);
-  iTxt(g,SKILL_REPO.replace(/^https?:\/\//,''),IP,y+56,15.5,IC.acc,700);
-  iTxt(g,'音频清理 Skill · 匿名单页长图',IP,y+82,11,IC.mute);
-  iTxt(g,'不含本地路径、录制背景自述与反馈原文',IP,y+102,10.5,IC.dim);
+  iLine(g,IP,y,IW-IP,y,IC.hair,1);
+  iTxt(g,'Skill 仓库',IP,y+32,11,IC.dim,600);
+  iTxt(g,SKILL_REPO.replace(/^https?:\/\//,''),IP,y+59,15.5,IC.acc,700);
+  iTxt(g,'音频清理 Skill · 匿名单页长图',IP,y+84,10.5,IC.mute,500);
+  iTxt(g,'不含本地路径、录制背景自述与反馈原文',IP,y+103,10.5,IC.dim,400);
   if(qr){
-    const qs=80, qx=IW-IP-qs, qy=y+14;
-    iBox(g,qx-5,qy-5,qs+10,qs+10,8,'#fff',IC.line);
+    const qs=88, qx=IW-IP-qs, qy=y+16;
     g.drawImage(qr,qx,qy,qs,qs);
     iTxt(g,'扫码打开 Skill',qx+qs/2,qy+qs+20,10.5,IC.mute,600,'center');
   }
@@ -1095,17 +1115,16 @@ function iImportantActions(){
     return {...a,idx:i+1,score};
   }).sort((a,b)=>b.score-a.score);
 }
-function iChip(g,label,x,y,maxW,tone){
-  const bg=tone==='warn'?IC.warnbg:(tone==='ok'?IC.okbg:(tone==='violet'?IC.violetbg:IC.acc2));
-  const fg=tone==='warn'?IC.warn:(tone==='ok'?IC.ok:(tone==='violet'?IC.violet:IC.acc));
-  iFont(g,11,500);
-  let t=String(label);
-  while(t.length>2&&g.measureText(t).width>maxW-16)t=t.slice(0,-1);
-  if(t!==String(label))t=t.slice(0,-1)+'…';
-  const w=Math.min(maxW,g.measureText(t).width+16);
-  iBox(g,x,y,w,22,11,bg,null);
-  iTxt(g,t,x+8,y+15,11,fg,500);
-  return w+6;
+const dedupeHz=s=>String(s).replace(/(\d+(?:\.\d+)?\s*k?Hz)(?:\s*[—–-]\s*|\s+)\1/gi,'$1');
+const cleanEqText=s=>String(s).replace(/peaking\s+/g,'').replace(/dB\s+Q=[\d.]+/g,'dB');
+function iStatusIcon(g,cx,cy,type){
+  const col=type==='ok'?IC.ok:IC.bad, bg=type==='ok'?IC.oksoft:IC.badsoft;
+  g.beginPath();g.arc(cx,cy,8.5,0,7);g.fillStyle=bg;g.fill();
+  g.save();g.strokeStyle=col;g.lineWidth=1.8;g.lineCap='round';g.lineJoin='round';
+  g.beginPath();
+  if(type==='ok'){g.moveTo(cx-3.6,cy+0.2);g.lineTo(cx-1,cy+2.8);g.lineTo(cx+3.8,cy-2.6);}
+  else{g.moveTo(cx-3,cy-3);g.lineTo(cx+3,cy+3);g.moveTo(cx+3,cy-3);g.lineTo(cx-3,cy+3);}
+  g.stroke();g.restore();
 }
 const f1=v=>v==null?'?':Number(v).toFixed(1);
 function iLimits(){
@@ -1133,52 +1152,6 @@ function iGroupBands(){
     return {name,a,c,dv:c==null?null:c-a};
   }).filter(Boolean);
 }
-function iBusPanel(g,x,y,w,h,acts){
-  const cy=iPanel(g,x,y,w,h,'03','总线处理','总线 EQ 响应 · 关键动作');
-  const L=x+46,R=x+w-16,T=cy+8,B=cy+200,W=R-L,H=B-T;
-  const xOf=f=>L+(Math.log10(Math.max(f,20)/20)/3)*W, yOf=v=>T+(1-clamp((v+12)/24,0,1))*H;
-  [20,50,100,200,500,1000,2000,5000,10000,20000].forEach(f=>{
-    const px=xOf(f);iLine(g,px,T,px,B,IC.line,1);
-    iTxt(g,f>=1000?(f/1000)+'k':f,px,B+16,10,IC.dim,400,'center');
-  });
-  [-12,-6,0,6,12].forEach(v=>{
-    const py=yOf(v);iLine(g,L,py,R,py,v===0?IC.dim:IC.line,v===0?1.4:1,v===0?[]:[3,4]);
-    iTxt(g,(v>0?'+':'')+v,L-7,py+3.5,10,IC.dim,400,'right');
-  });
-  (D.notches||[]).forEach(n=>iLine(g,xOf(n.freq_hz),T,xOf(n.freq_hz),B,IC.warn,1.2,[4,4]));
-  const curve=D.curve||{}, freq=curve.f||[], db=curve.db||[];
-  if(freq.length){
-    g.beginPath();
-    freq.forEach((f,i)=>{const px=xOf(f),py=yOf(db[i]||0);i?g.lineTo(px,py):g.moveTo(px,py);});
-    g.strokeStyle=IC.acc;g.lineWidth=2.6;g.lineJoin='round';g.stroke();
-  }
-  (D.eq_nodes||[]).forEach(n=>{
-    g.fillStyle=IC.acc;g.beginPath();g.arc(xOf(n.freq_hz),yOf(n.gain_db),3,0,7);g.fill();
-  });
-  iTxt(g,'蓝线 = 总线 EQ 响应 · 橙虚线 = 陷波',x+16,cy+238,11,IC.mute);
-  const bus=acts.filter(a=>/总线|母带|低频|噪声|动态|结构/.test(a.group||'')||/总线|母带/.test(a.title||''))
-    .concat(acts.filter(a=>!/总线|母带|低频|噪声|动态|结构/.test(a.group||''))).slice(0,3);
-  const compactEq=s=>imgSafe(String(s),80).replace(/peaking\s+/g,'').replace(/dB\s+Q=[\d.]+/g,'dB');
-  bus.forEach((a,i)=>iTxt(g,(i+1)+'. ['+imgSafe(a.group)+'] '+compactEq(a.title+' '+a.detail),
-    x+16,cy+264+i*24,11.5,IC.fg,500));
-}
-function iBandsPanel(g,x,y,w,h){
-  const cy=iPanel(g,x,y,w,h,'04','频段变化','合并大组 · 前后对比', 'ok');
-  iBox(g,x+16,cy,10,8,2,IC.dim,null);iTxt(g,'处理前',x+30,cy+8,11,IC.mute);
-  iBox(g,x+86,cy,10,8,2,IC.acc,null);iTxt(g,'处理后',x+100,cy+8,11,IC.mute);
-  const rows=iGroupBands(), MAX=-72, pct=v=>clamp((v-MAX)/(0-MAX)*100,0,100);
-  const bx=x+16, bw=w-118;
-  rows.forEach((r,i)=>{
-    const yy=cy+24+i*44;
-    iTxt(g,imgSafe(r.name),bx,yy+12,12,IC.fg,600);
-    iBox(g,bx,yy+18,bw,8,4,IC.card2,null);
-    iBox(g,bx,yy+18,bw*pct(r.a)/100,8,4,IC.dim,null);
-    if(r.c!=null)iBox(g,bx,yy+30,bw*pct(r.c)/100,8,4,IC.acc,null);
-    iTxt(g,r.dv==null?'—':((r.dv>0?'+':'')+r.dv.toFixed(1)+' dB'),x+w-16,yy+28,12,
-      r.dv==null?IC.dim:(Math.abs(r.dv)>=3?IC.warn:IC.acc),700,'right');
-  });
-  iTxt(g,'细节频段已省略，逐段数据见 HTML 报告',x+16,cy+268,10.5,IC.dim);
-}
 function iTimelineNotes(){
   const t=D.timeline||{}, notes=[];
   if(t.music_start)notes.push('演奏起点 '+t.music_start.toFixed(1)+'s');
@@ -1189,147 +1162,285 @@ function iTimelineNotes(){
   (t.mutes||[]).forEach(([a,b])=>notes.push('整段归零 '+a.toFixed(1)+'–'+b.toFixed(1)+'s'));
   return notes.slice(0,6);
 }
-function iDynamicsPanel(g,x,y,w,h){
-  const S_=D.sections, L=(S_&&S_.list)||[], t=D.timeline||{}, dur=Math.max(t.duration||(D.meta||{}).duration||1,0.001);
-  const bands=(S_&&S_.bands)||['<120Hz','120–400','400–3k','>3k'];
-  const cy=iPanel(g,x,y,w,h,'05','段落动态处理','逐段电平与增益热力图 · 时间轴长度不变','violet');
-  let ty0=cy;
-  if(L.length){
-    const labelW=94, ox=x+16+labelW, cw=(w-32-labelW)/L.length;
-    iTxt(g,'段落 / 时间',x+16,cy+12,11,IC.mute,600);
-    L.forEach((s,i)=>iTxt(g,s.start_sec.toFixed(0)+'s',ox+i*cw+cw/2,cy+12,9.5,IC.mute,400,'center'));
-    const lv=L.map(s=>s.level_db), hi=Math.max(...lv), lo=Math.min(...lv), by=cy+46;
-    iLine(g,ox,by,ox+L.length*cw,by,IC.line,1);
-    iTxt(g,'电平',x+16,by-9,11,IC.mute);
-    L.forEach((s,i)=>{
-      const hh=8+((s.level_db-lo)/Math.max(hi-lo,1))*26;
-      iBox(g,ox+i*cw+1,by-hh,cw-2,hh,2,s.kind==='quiet'?IC.warn:IC.acc,null);
-    });
-    const gmax=Math.max(0.5,...L.map(s=>Math.max(...s.gain_db.map(Math.abs))));
-    bands.slice(0,4).forEach((bn,bi)=>{
-      const yy=cy+52+bi*30;
-      iTxt(g,imgSafe(String(bn).replace(/<[^>]+>/g,'')),x+16,yy+19,11,IC.fg);
-      L.forEach((s,i)=>{
-        const v=s.gain_db[bi]||0, a=Math.min(Math.abs(v)/gmax,1), col=v>=0?IC.acc:IC.warn;
-        g.save();g.globalAlpha=0.12+a*0.68;
-        iBox(g,ox+i*cw+1,yy+1,cw-2,24,3,col,null);g.restore();
-        if(Math.abs(v)>=0.05)iTxt(g,(v>0?'+':'')+v.toFixed(1),ox+i*cw+cw/2,yy+17,9.5,col,600,'center');
-      });
-    });
-    iTxt(g,'共 '+L.length+' 段 · 蓝=提升 / 橙=收敛 · 窗口 '+S_.window_sec+'s',x+16,cy+190,11,IC.mute);
-    ty0=cy+208;
-  }else{
-    iTxt(g,'本轮未做段落动态分析（整首使用一条静态 EQ 曲线）',x+16,cy+34,12,IC.mute);
-    ty0=cy+72;
-  }
-  iLine(g,x+16,ty0,x+w-16,ty0,IC.line,1);
-  iTxt(g,'结构时间轴 · 蓝=演奏 / 紫=只压人声 / 橙=整段归零',x+16,ty0+24,12,IC.fg,700);
-  const tx=x+16, tw=w-32, ty=ty0+36, th=36, p=v=>clamp(v/dur*100,0,100);
-  iBox(g,tx,ty,tw,th,7,IC.card2,IC.line);
-  if(t.music_end!=null&&t.music_end>(t.music_start||0)){
-    iBox(g,tx+p(t.music_start||0)/100*tw,ty+9,Math.max(p(t.music_end)-p(t.music_start||0),0.4)/100*tw,18,4,IC.acc,null);
-  }
-  (t.voices||[]).forEach(([a,b])=>iBox(g,tx+p(a)/100*tw,ty+9,Math.max(p(b)-p(a),0.4)/100*tw,18,3,IC.violet,null));
-  (t.mutes||[]).forEach(([a,b])=>iBox(g,tx+p(a)/100*tw,ty+9,Math.max(p(b)-p(a),0.4)/100*tw,18,3,IC.warn,null));
-  for(let i=0;i<=4;i++){
-    const v=dur*i/4;
-    iTxt(g,dur>=60?Math.floor(v/60)+':'+String(Math.round(v%60)).padStart(2,'0'):v.toFixed(1)+'s',
-      tx+p(v)/100*tw,ty+th+16,10,IC.dim,400,'center');
-  }
-  let cx=x+16, cy2=ty+th+40;
+function iTimelineText(){
   const notes=iTimelineNotes();
-  (notes.length?notes:['本轮无结构处理']).forEach(n=>{
-    const cw2=iChip(g,imgSafe(n,42),cx,cy2,x+w-16-cx,null);
-    if(cx+cw2+80>x+w-16){cx=x+16;cy2+=26;}
-    else cx+=cw2;
-  });
+  return imgSafe((notes.length?notes:['本轮无结构处理']).join(' · '),150);
 }
-function makeShareImage(qr){
-  const r=D.result||{}, m=D.meta||{}, acts=iImportantActions(), top=acts.slice(0,3);
-  const dims=D.dims||[], done=dims.filter(d=>d.status==='done').length;
-  const rows=((D.stems||{}).rows||[]).slice(0,6);
-  const lim=iLimits(), L=((D.sections||{}).list)||[];
-  const W=IW-IP*2, rowsN=rows.length?Math.ceil(rows.length):0;
-  const concH=358, stemH=rows.length?(58+rowsN*108+(rowsN-1)*10+12):228;
-  const busH=380, bandsH=344;
-  const dynH=(L.length?442:306)-(iTimelineNotes().length?0:52);
-  const limH=58+Math.max(1,lim.length)*26+14;
-  const h=98+IGAP+concH+IGAP+stemH+IGAP+busH+IGAP+bandsH+IGAP+dynH+IGAP+limH+IFOOT+16;
-  const {c,g}=iCanvas(h);
-  let y=iHead(g);
-  /* 一、结论 */
-  const cy=iPanel(g,IP,y,W,concH,'01','结论','重点改动优先 · 匿名实测');
-  const kw=(W-32-10)/2;
-  const cards=[
-    ['响度 前 → 后',f1(r.lufs_before)+' → '+f1(r.lufs_after)+' LUFS','目标 '+f1(r.target)+' LUFS',IC.acc],
-    ['真峰值 前 → 后',f1(r.peak_before)+' → '+f1(r.peak_after)+' dBTP','限幅 '+f1(r.peak_limit)+' dBTP',IC.ok],
-    ['长度一致性',r.length_ok?'✅ 通过':'❌ 有偏差',f1(r.len_src)+'s → '+f1(r.len_dst)+'s',r.length_ok?IC.ok:IC.bad],
-    ['素材与覆盖',(m.out_kind==='video'?'视频':'音频')+' · '+(D.has_stems?'分轨 '+rows.length+' 轨':'整体 Tier 0'),
-      m.duration+'s · '+m.sample_rate+'Hz / '+m.channels+'ch · 十维 '+done+'/'+dims.length,IC.violet],
+
+/* ---------- 一、结论 ---------- */
+const ICONC=218;
+function iConc(g,cy,W,r,m,dims,rows,done,acts){
+  const colW=W/4;
+  const cells=[
+    {label:'响度 LUFS',value:f1(r.lufs_before)+' → '+f1(r.lufs_after),sub:'目标 '+f1(r.target)+' LUFS'},
+    {label:'真峰值 dBTP',value:f1(r.peak_before)+' → '+f1(r.peak_after),sub:'限幅 '+f1(r.peak_limit)+' dBTP'},
+    {label:'长度一致性',status:r.length_ok?'ok':'bad',value:r.length_ok?'通过':'有偏差',
+      sub:f1(r.len_src)+'s → '+f1(r.len_dst)+'s'},
+    {label:'素材与覆盖',
+      value:(m.out_kind==='video'?'视频':'音频')+' · '+(D.has_stems?'分轨 '+rows.length+' 轨':'整体 Tier 0'),
+      sub:f1(m.duration)+'s · '+Math.round(m.sample_rate/1000)+'kHz · 十维 '+done+'/'+dims.length}
   ];
-  cards.forEach((cd,i)=>{
-    const x=IP+16+(i%2)*(kw+10), yy=cy+Math.floor(i/2)*86;
-    iBox(g,x,yy,kw,76,10,IC.card2,IC.line);
-    g.fillStyle=cd[3];g.fillRect(x,yy+8,3,60);
-    iTxt(g,cd[0],x+13,yy+21,11.5,IC.mute);
-    iTxt(g,cd[1],x+13,yy+47,16.5,IC.fg,700);
-    iTxt(g,imgSafe(cd[2],48),x+13,yy+67,10.5,IC.mute);
+  cells.forEach((cd,i)=>{
+    const x=IP+i*colW+(i?12:0), maxW=colW-12-8;
+    if(i)iLine(g,IP+i*colW,cy+2,IP+i*colW,cy+58,IC.hair,1);
+    iTxt(g,cd.label,x,cy+12,10.5,IC.mute,500);
+    if(cd.status){
+      iStatusIcon(g,x+8,cy+32,cd.status);
+      iTxt(g,iFit(g,cd.value,16.5,700,maxW-20),x+22,cy+38,16.5,IC.fg,700);
+    }else{
+      iTxt(g,iFit(g,cd.value,16.5,700,maxW),x,cy+38,16.5,IC.fg,700);
+    }
+    iTxt(g,iFit(g,imgSafe(cd.sub,48),10.5,400,maxW),x,cy+57,10.5,IC.dim,400);
   });
-  const shortAction=a=>'['+imgSafe(a.group)+'] '+imgSafe(String(a.title+' '+a.detail),52)
-    .replace(/peaking\s+/g,'').replace(/dB\s+Q=[\d.]+/g,'dB');
-  iTxt(g,'重点改动（按改动幅度排序）',IP+16,cy+186,12,IC.acc,700);
-  top.forEach((a,i)=>iTxt(g,(i+1)+'. '+shortAction(a),IP+16,cy+210+i*24,12,IC.fg,500));
+  const shortAction=a=>('['+imgSafe(a.group)+'] '+imgSafe(dedupeHz(cleanEqText(a.title+' '+a.detail)),52))
+    .replace(/\s+/g,' ');
+  iTxt(g,'重点改动',IP,cy+94,12,IC.acc,700);
+  iTxt(g,'按改动幅度排序',IP+62,cy+94,10.5,IC.dim,500);
+  acts.slice(0,3).forEach((a,i)=>{
+    const by=cy+120+i*26;
+    iTxt(g,String(i+1),IP,by,11.5,IC.acc,700);
+    iTxt(g,iFit(g,shortAction(a),12,500,W-22),IP+16,by,12,IC.fg,500);
+  });
   const dimTxt=(dims.filter(d=>d.status==='done').map(d=>d.name).slice(0,6)).join(' · ');
-  iWrap(g,'已执行：'+imgSafe(dimTxt,88),IP+16,cy+286,W-32,11,IC.acc,16,1);
-  y+=concH+IGAP;
-  /* 二、分轨各处理 */
-  const sy=iPanel(g,IP,y,W,stemH,'02','分轨各处理',
-    rows.length?'逐轨电平条 + 实测处方':'本轮未分轨 · 总线主要动作','violet');
+  const pre='已执行';
+  iTxt(g,pre,IP,cy+204,11,IC.acc,700);
+  iFont(g,11,700);const preW=g.measureText(pre).width;
+  iTxt(g,iFit(g,imgSafe(dimTxt,88),11,500,W-preW-10),IP+preW+10,cy+204,11,IC.mute,500);
+}
+
+/* ---------- 二、分轨各处理 ---------- */
+const IROW=100;
+function iStemHeight(rows,acts){
+  if(rows.length)return rows.length*IROW+4;
+  const n=Math.min(acts.length,6);
+  return n?26+n*26+4:40;
+}
+function iStems(g,cy,W,rows,acts){
   if(rows.length){
-    const cw=W-32, rmsMax=Math.max(1,...rows.map(r=>Math.abs(r.rms)));
-    const baseX=IP+16;
+    const rmsMax=Math.max(1,...rows.map(r=>Math.abs(r.rms)));
     rows.forEach((r,i)=>{
-      const yy=sy+i*118;
-      iBox(g,baseX,yy,cw,108,10,IC.card2,IC.line);
-      iTxt(g,imgSafe(r.cn),baseX+14,yy+23,14.5,IC.fg,700);
-      iTxt(g,imgSafe(r.name),baseX+14+g.measureText(imgSafe(r.cn)).width+9,yy+23,10.5,IC.dim);
-      iTxt(g,(r.gain>0?'+':'')+f1(r.gain)+'dB',baseX+cw-14,yy+23,14,IC.acc,700,'right');
-      iBox(g,baseX+14,yy+32,cw-28,7,3,IC.line,null);
-      iBox(g,baseX+14,yy+32,(cw-28)*clamp((r.rms-rmsMax+40)/40*100,4,100)/100,7,3,IC.acc,null);
-      iTxt(g,'RMS '+f1(r.rms)+'dB · SNR '+Number(r.snr).toFixed(0)+'dB · <80Hz '+f1(r.lf)+
-        'dB · 重心 '+Number(r.centroid).toFixed(0)+'Hz',baseX+14,yy+56,11,IC.mute);
+      const ry=cy+i*IROW;
+      if(i)iLine(g,IP,ry,IW-IP,ry,IC.hair,1);
+      const cn=imgSafe(r.cn);
+      iTxt(g,cn,IP,ry+20,14.5,IC.fg,700);
+      iFont(g,14.5,700);
+      iTxt(g,imgSafe(r.name),IP+g.measureText(cn).width+8,ry+20,10.5,IC.dim,500);
+      iTxt(g,(r.gain>0?'+':'')+f1(r.gain)+' dB',IW-IP,ry+20,13,r.gain?IC.acc:IC.dim,700,'right');
+      iBox(g,IP,ry+29,W,5,2.5,IC.track);
+      const fillW=Math.max(8,W*clamp((r.rms-rmsMax+40)/40*100,4,100)/100);
+      const lg=g.createLinearGradient(IP,0,IP+W,0);
+      lg.addColorStop(0,'#7ba5f5');lg.addColorStop(1,IC.acc);
+      iBox(g,IP,ry+29,fillW,5,2.5,lg);
+      const mTxt='RMS '+f1(r.rms)+'dB · SNR '+Number(r.snr).toFixed(0)+'dB · <80Hz '+f1(r.lf)+
+        'dB · 重心 '+Number(r.centroid).toFixed(0)+'Hz';
+      iTxt(g,iFit(g,mTxt,11,400,W),IP,ry+51,11,IC.mute,400);
       const todo=[];
       if(r.hpf)todo.push('高通 '+r.hpf+'Hz');
       if(r.denoise>0)todo.push('降噪 '+Number(r.denoise).toFixed(2));
       if(r.hum)todo.push('工频 '+r.hum+'Hz');
       if(r.gate)todo.push('门限 '+imgSafe(r.gate,32));
-      iTxt(g,imgSafe(todo.join(' · ')||'本轨保持原样',76),baseX+14,yy+76,11.5,IC.fg,600);
-      let qx=baseX+14, qy=yy+84;
-      const eq=(r.eq||[]).map(e=>imgSafe(String(e).replace(/^peaking\s+/,'').replace(/dB\s+Q=([\d.]+)$/,' (Q$1)').replace(/^notch\s+/,'陷波 ')));
-      (eq.length?eq:['EQ 不动']).slice(0,4).forEach(lab=>{
-        const w=iChip(g,lab,qx,qy,cw-28,eq.length?null:'warn');
-        if(qx+w>baseX+cw-14)return;
-        qx+=w;
+      iTxt(g,iFit(g,imgSafe(todo.join(' · ')||'本轨保持原样',76),12,600,W),IP,ry+71,12,IC.fg,600);
+      const eq=(r.eq||[]).map(e=>imgSafe(String(e)
+        .replace(/^peaking\s+/,'').replace(/dB\s+Q=([\d.]+)$/,' (Q$1)').replace(/^notch\s+/,'陷波 ')));
+      iTxt(g,iFit(g,eq.length?eq.join(' · '):'EQ 不动',11,500,W),IP,ry+89,11,
+        eq.length?IC.mute:IC.dim,500);
+    });
+    return;
+  }
+  const n=Math.min(acts.length,6);
+  if(!n){iTxt(g,'本轮未分轨，也未记录可展示的动作',IP,cy+26,12,IC.mute,500);return;}
+  acts.slice(0,6).forEach((a,i)=>{
+    const by=cy+26+i*26;
+    iTxt(g,String(i+1),IP,by,11.5,IC.acc,700);
+    const clean=dedupeHz(cleanEqText(a.title+' — '+a.detail));
+    const txt='['+imgSafe(a.group)+'] '+imgSafe(clean,64);
+    iTxt(g,iFit(g,txt,12,500,W-22),IP+16,by,12,IC.fg,500);
+  });
+}
+
+/* ---------- 三、总线处理 ---------- */
+const IBUS=320;
+function iBus(g,cy,W,acts){
+  const L=IP+40, R=IW-IP, T=cy+8, B=cy+188, H=B-T, Wp=R-L;
+  const xOf=f=>L+(Math.log10(Math.max(f,20)/20)/3)*Wp;
+  const yOf=v=>T+(1-clamp((v+12)/24,0,1))*H;
+  [20,50,100,200,500,1000,2000,5000,10000,20000].forEach(f=>{
+    const px=xOf(f);iLine(g,px,T,px,B,IC.grid,1);
+    iTxt(g,f>=1000?(f/1000)+'k':f,px,B+17,9.5,IC.dim,500,'center');
+  });
+  [-12,-6,0,6,12].forEach(v=>{
+    const py=yOf(v);
+    if(v===0)iLine(g,L,py,R,py,IC.zero,1.2);
+    else iLine(g,L,py,R,py,IC.grid,1,[3,4]);
+    iTxt(g,(v>0?'+':'')+v,L-9,py+3.5,9.5,IC.dim,500,'right');
+  });
+  const curve=D.curve||{}, freq=curve.f||[], db=curve.db||[];
+  if(freq.length){
+    g.save();
+    g.beginPath();
+    freq.forEach((f,i)=>{const px=xOf(f),py=yOf(db[i]||0);i?g.lineTo(px,py):g.moveTo(px,py);});
+    g.lineTo(xOf(freq[freq.length-1]),yOf(0));
+    g.lineTo(xOf(freq[0]),yOf(0));
+    g.closePath();
+    const ag=g.createLinearGradient(0,T,0,B);
+    ag.addColorStop(0,'rgba(47,99,232,0.16)');ag.addColorStop(1,'rgba(47,99,232,0.01)');
+    g.fillStyle=ag;g.fill();
+    g.restore();
+    g.save();
+    g.beginPath();
+    freq.forEach((f,i)=>{const px=xOf(f),py=yOf(db[i]||0);i?g.lineTo(px,py):g.moveTo(px,py);});
+    g.strokeStyle=IC.acc;g.lineWidth=2.2;g.lineJoin='round';g.lineCap='round';g.stroke();
+    g.restore();
+  }
+  g.save();g.globalAlpha=0.5;
+  (D.notches||[]).forEach(n=>iLine(g,xOf(n.freq_hz),T,xOf(n.freq_hz),B,IC.warn,1.1,[4,4]));
+  g.restore();
+  (D.eq_nodes||[]).forEach(n=>{
+    const px=xOf(n.freq_hz),py=yOf(n.gain_db);
+    g.beginPath();g.arc(px,py,3.4,0,7);
+    g.fillStyle='#ffffff';g.fill();
+    g.strokeStyle=IC.acc;g.lineWidth=1.8;g.stroke();
+  });
+  const ly=cy+228;
+  iLine(g,IP,ly-4,IP+16,ly-4,IC.acc,2.2);
+  iTxt(g,'总线 EQ 响应',IP+22,ly,10.5,IC.mute,500);
+  iLine(g,IP+108,ly-4,IP+124,ly-4,IC.warn,1.1,[4,4]);
+  iTxt(g,'陷波',IP+130,ly,10.5,IC.mute,500);
+  const bus=acts.filter(a=>/总线|母带|低频|噪声|动态|结构/.test(a.group||'')||/总线|母带/.test(a.title||''))
+    .concat(acts.filter(a=>!/总线|母带|低频|噪声|动态|结构/.test(a.group||''))).slice(0,3);
+  const compactEq=s=>dedupeHz(cleanEqText(imgSafe(String(s),80)));
+  bus.forEach((a,i)=>{
+    const by=cy+256+i*26;
+    iTxt(g,String(i+1),IP,by,11.5,IC.acc,700);
+    const txt='['+imgSafe(a.group)+'] '+compactEq(a.title+' '+a.detail);
+    iTxt(g,iFit(g,txt,11.5,500,W-22),IP+16,by,11.5,IC.fg,500);
+  });
+}
+
+/* ---------- 四、频段变化 ---------- */
+const IBANDROW=42;
+function iBandsHeight(){
+  const n=iGroupBands().length;
+  return n?24+n*IBANDROW+22:60;
+}
+function iBands(g,cy,W){
+  const rows=iGroupBands(), MAX=-72, pct=v=>clamp((v-MAX)/(0-MAX)*100,0,100);
+  if(!rows.length){iTxt(g,'本轮无频段对比数据',IP,cy+26,12,IC.mute,500);return;}
+  iBox(g,IP,cy+4,12,5,2.5,'#c5cedc');iTxt(g,'处理前',IP+18,cy+11,10.5,IC.mute,500);
+  iBox(g,IP+74,cy+4,12,5,2.5,IC.acc);iTxt(g,'处理后',IP+92,cy+11,10.5,IC.mute,500);
+  const bw=W-92;
+  rows.forEach((r,i)=>{
+    const ry=cy+24+i*IBANDROW;
+    iTxt(g,imgSafe(r.name),IP,ry+13,12,IC.fg,600);
+    iBox(g,IP,ry+19,bw,5,2.5,IC.track);
+    iBox(g,IP,ry+19,Math.max(bw*pct(r.a)/100,3),5,2.5,'#c5cedc');
+    if(r.c!=null)iBox(g,IP,ry+27,Math.max(bw*pct(r.c)/100,3),5,2.5,IC.acc);
+    iTxt(g,r.dv==null?'—':((r.dv>0?'+':'')+r.dv.toFixed(1)+' dB'),IW-IP,ry+26,12.5,
+      r.dv==null?IC.dim:(Math.abs(r.dv)>=3?IC.warn:IC.acc),700,'right');
+  });
+  iTxt(g,'细节频段已省略，逐段数据见 HTML 报告',IP,cy+24+rows.length*IBANDROW+8,10.5,IC.dim,400);
+}
+
+/* ---------- 五、段落动态处理 ---------- */
+function iDynHeight(W){
+  const L=((D.sections||{}).list)||[];
+  const sg=document.createElement('canvas').getContext('2d');
+  const lines=iWrapLines(sg,iTimelineText(),W,11.5,3);
+  return (L.length?196:44)+84+lines*20;
+}
+function iDynamics(g,cy,W){
+  const S_=D.sections, L=(S_&&S_.list)||[], t=D.timeline||{},
+    dur=Math.max(t.duration||(D.meta||{}).duration||1,0.001);
+  const bands=(S_&&S_.bands)||['<120Hz','120–400','400–3k','>3k'];
+  let ty0;
+  if(L.length){
+    const labelW=96, ox=IP+labelW, inner=W-labelW, cw=inner/L.length;
+    iTxt(g,'段落 / 时间',IP,cy+12,10.5,IC.mute,600);
+    L.forEach((s,i)=>iTxt(g,s.start_sec.toFixed(0)+'s',ox+i*cw+cw/2,cy+12,9.5,IC.dim,500,'center'));
+    const lv=L.map(s=>s.level_db), hi=Math.max(...lv), lo=Math.min(...lv), by=cy+46;
+    iTxt(g,'电平',IP,by-8,10.5,IC.mute,500);
+    iLine(g,ox,by+0.5,ox+inner,by+0.5,IC.hair,1);
+    L.forEach((s,i)=>{
+      const hh=6+((s.level_db-lo)/Math.max(hi-lo,1))*26;
+      iBox(g,ox+i*cw+1,by-hh,Math.max(cw-2,2),hh,2,s.kind==='quiet'?IC.warn:IC.acc);
+    });
+    const gmax=Math.max(0.5,...L.map(s=>Math.max(...s.gain_db.map(Math.abs))));
+    bands.slice(0,4).forEach((bn,bi)=>{
+      const yy=cy+56+bi*26;
+      iTxt(g,imgSafe(String(bn).replace(/<[^>]+>/g,'')),IP,yy+15,10.5,IC.fg,500);
+      L.forEach((s,i)=>{
+        const v=s.gain_db[bi]||0, a=Math.min(Math.abs(v)/gmax,1), pos=v>=0, col=pos?IC.acc:IC.warn;
+        g.save();g.globalAlpha=0.07+a*0.38;g.fillStyle=col;
+        g.fillRect(ox+i*cw+1,yy,Math.max(cw-2,2),20);g.restore();
+        if(Math.abs(v)>=0.05)
+          iTxt(g,(v>0?'+':'')+v.toFixed(1),ox+i*cw+cw/2,yy+14,9.5,pos?'#1c3f9e':'#8a4206',600,'center');
       });
     });
+    iTxt(g,'共 '+L.length+' 段 · 蓝=提升 / 橙=收敛 · 窗口 '+S_.window_sec+'s',IP,cy+174,10.5,IC.dim,500);
+    ty0=cy+196;
   }else{
-    acts.slice(0,6).forEach((a,i)=>iTxt(g,(i+1)+'. ['+imgSafe(a.group)+'] '+imgSafe(a.title+' — '+a.detail,64),
-      IP+16,sy+20+i*28,12,IC.fg,500));
+    iTxt(g,'本轮未做段落动态分析（整首使用一条静态 EQ 曲线）',IP,cy+26,12,IC.mute,500);
+    ty0=cy+44;
   }
-  y+=stemH+IGAP;
-  /* 三、总线处理 */
-  iBusPanel(g,IP,y,W,busH,acts);
-  y+=busH+IGAP;
-  /* 四、频段变化 */
-  iBandsPanel(g,IP,y,W,bandsH);
-  y+=bandsH+IGAP;
-  /* 五、段落动态处理 */
-  iDynamicsPanel(g,IP,y,W,dynH);
-  y+=dynH+IGAP;
-  /* 六、局限 */
-  const ly=iPanel(g,IP,y,W,limH,'06','局限',lim.length?'有局限 · 结论如下':'无特殊局限 · 建议复听确认','warn');
+  iLine(g,IP,ty0,IW-IP,ty0,IC.hair,1);
+  iTxt(g,'结构时间轴',IP,ty0+27,12.5,IC.fg,700);
+  iTxt(g,'蓝=演奏 / 紫=只压人声 / 橙=整段归零',IW-IP,ty0+27,10.5,IC.dim,500,'right');
+  const tx=IP, tw=W, ty=ty0+39, th=8, p=v=>clamp(v/dur*100,0,100);
+  iBox(g,tx,ty,tw,th,4,IC.track);
+  if(t.music_end!=null&&t.music_end>(t.music_start||0)){
+    iBox(g,tx+p(t.music_start||0)/100*tw,ty,Math.max(p(t.music_end)-p(t.music_start||0),0.4)/100*tw,th,4,IC.acc);
+  }
+  (t.voices||[]).forEach(([a,b])=>iBox(g,tx+p(a)/100*tw,ty,Math.max(p(b)-p(a),0.4)/100*tw,th,4,IC.violet));
+  (t.mutes||[]).forEach(([a,b])=>iBox(g,tx+p(a)/100*tw,ty,Math.max(p(b)-p(a),0.4)/100*tw,th,4,IC.warn));
+  for(let i=0;i<=4;i++){
+    const v=dur*i/4;
+    iTxt(g,dur>=60?Math.floor(v/60)+':'+String(Math.round(v%60)).padStart(2,'0'):v.toFixed(1)+'s',
+      tx+p(v)/100*tw,ty+th+16,9.5,IC.dim,500,i===0?'left':(i===4?'right':'center'));
+  }
+  iWrap(g,iTimelineText(),IP,ty0+86,W,11.5,IC.mute,20,3);
+}
+
+/* ---------- 六、局限 ---------- */
+function iLimitsHeight(lim){
+  return 22+Math.max(1,lim.length)*26;
+}
+function iLim(g,cy,W,lim){
   (lim.length?lim:['无特殊风险提示：建议先听 0–10s 边界、低频可辨度、2–5kHz 清晰度与整体耐听度'])
-    .forEach((s,i)=>iTxt(g,'· '+imgSafe(s,92),IP+16,ly+20+i*26,12,IC.fg,500));
+    .forEach((s,i)=>{
+      const by=cy+22+i*26;
+      g.beginPath();g.arc(IP+3,by-4,2.5,0,7);g.fillStyle=IC.warn;g.fill();
+      iTxt(g,iFit(g,imgSafe(s,92),12,500,W-16),IP+14,by,12,IC.fg,500);
+    });
+}
+
+function makeShareImage(qr){
+  const r=D.result||{}, m=D.meta||{}, acts=iImportantActions();
+  const dims=D.dims||[], done=dims.filter(d=>d.status==='done').length;
+  const rows=((D.stems||{}).rows||[]).slice(0,6);
+  const lim=iLimits(), L=((D.sections||{}).list)||[];
+  const W=IW-IP*2;
+  const parts=[
+    ['01','结论','重点改动优先 · 匿名实测',null,ICONC,
+      (g,cy)=>iConc(g,cy,W,r,m,dims,rows,done,acts)],
+    ['02','分轨各处理',rows.length?'逐轨电平条 + 实测处方':'本轮未分轨 · 总线主要动作','violet',
+      iStemHeight(rows,acts),(g,cy)=>iStems(g,cy,W,rows,acts)],
+    ['03','总线处理','总线 EQ 响应 · 关键动作',null,IBUS,(g,cy)=>iBus(g,cy,W,acts)],
+    ['04','频段变化','合并大组 · 前后对比','ok',iBandsHeight(),(g,cy)=>iBands(g,cy,W)],
+    ['05','段落动态处理','逐段电平与增益热力图 · 时间轴长度不变','violet',
+      iDynHeight(W),(g,cy)=>iDynamics(g,cy,W)],
+    ['06','局限',lim.length?'有局限 · 结论如下':'无特殊局限 · 建议复听确认','warn',
+      iLimitsHeight(lim),(g,cy)=>iLim(g,cy,W,lim)]
+  ];
+  let h=96;
+  parts.forEach(p=>{h+=ISEC+p[4]+IBOT;});
+  h=h-IBOT+IFOOT;
+  const {c,g}=iCanvas(h);
+  let y=iHead(g);
+  parts.forEach(p=>{
+    const cy=iSec(g,y,p[0],p[1],p[2],p[3]);
+    p[5](g,cy);
+    y=cy+p[4]+IBOT;
+  });
   iFoot(g,h,qr);
   return c;
 }
